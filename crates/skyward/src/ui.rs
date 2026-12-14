@@ -44,7 +44,7 @@ use skyward_ui::app::{
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::{Keeper, Kept};
-use skyward_ui::surface::kms::KmsSurface;
+use skyward_ui::surface::Display;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
 use skyward_vab::{Merge, Standing};
 use std::collections::{BTreeSet, VecDeque};
@@ -83,7 +83,11 @@ const STORAGE_LOGS: &str = "Skyward/logs";
 const SCREENSHOTS: &str = "DCIM/Screenshots";
 const HELD_SCREENSHOTS: &str = "/skyward/run/screenshots";
 
-/// The panel backlight under /sys/class/backlight.
+/// The LED the MDSS framebuffer driver lights the panel through.
+const LCD_BACKLIGHT: &str = "/sys/class/leds/lcd-backlight";
+
+/// The panel backlight under /sys/class/backlight, or the framebuffer
+/// driver's LED.
 struct Backlight {
     path: PathBuf,
     /// The raw level at the top of the slider: the panel's normal maximum.
@@ -94,11 +98,28 @@ struct Backlight {
 
 impl Backlight {
     fn open() -> Result<Self> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
+        let mut dirs: Vec<PathBuf> = match fs::read_dir("/sys/class/backlight") {
+            Ok(entries) => entries.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).context("read /sys/class/backlight"),
+        };
         dirs.sort();
+        // The framebuffer driver of older Qualcomm phones, as the Redmi Note
+        // 6 Pro's, lights the panel through an LED of its own instead, whose
+        // whole range is the panel's normal one.
+        if dirs.is_empty() && Path::new(LCD_BACKLIGHT).is_dir() {
+            let dir = Path::new(LCD_BACKLIGHT);
+            let read = |name: &str| -> Result<u32> {
+                fs::read_to_string(dir.join(name))
+                    .with_context(|| format!("read {}/{name}", dir.display()))?
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("parse {name}"))
+            };
+            let top = read("max_brightness")?;
+            ensure!(top > 0, "{LCD_BACKLIGHT} has no range");
+            return Ok(Backlight { path: dir.join("brightness"), top, level: read("brightness")? });
+        }
         // Qualcomm panels expose panel0-backlight; take it when present.
         let dir = dirs
             .iter()
@@ -1101,7 +1122,7 @@ fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
 /// are started again from there whenever they end.
 fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
     use skyward_ui::app::MountRow;
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::booted_slot()?;
     let shown = skyward_vab::mounted_partitions(slot)?;
     let holders = skyward_block::mount::holders()?;
     let props = skyward_info::installed_props(slot)?;
@@ -1164,7 +1185,7 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
 /// and the booted slot's partitions come off.
 fn detach(services: Vec<Service>) -> Detach {
     Box::new(move || {
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        let slot = skyward_vab::booted_slot()?;
         let mounted = skyward_vab::mounted_partitions(slot)?;
         let busy = services::pin(&services, &mounted)?;
         skyward_vab::release_partitions(slot, &busy)
@@ -1284,7 +1305,7 @@ struct Pages<'a> {
     info: skyward_info::DeviceInfo,
     unread: Untaken,
     fonts: Fonts,
-    surface: KmsSurface,
+    surface: Display,
     /// The frame last drawn.
     screen: Canvas,
     inputs: Inputs,
@@ -1425,7 +1446,7 @@ impl<'a> Pages<'a> {
             skyward_info::DeviceInfo::of_config(cfg, battery)
         });
         let fonts = Fonts::load(font, 0, mono)?;
-        let mut surface = KmsSurface::open("/dev/dri/card0")?;
+        let mut surface = Display::open("/dev/dri/card0")?;
         let (w, h) = surface.size();
         // A touch controller that follows the panel wakes as the panel goes
         // from rest to running, and at no other time. The recovery service
@@ -1479,6 +1500,7 @@ impl<'a> Pages<'a> {
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
         app.set_screen_corners(cfg.display.corner_radius as f32);
+        app.set_cutout(cfg.display.cutout.map(|c| skyward_ui::theme::Cutout { left: c.left as f32, right: c.right as f32, bottom: c.bottom as f32 }));
         // The settings kept from the starts before, read before the port came
         // up, are back before the first frame, and before file transfer
         // starts with its switch and the time zone. The pages speak the
@@ -2889,7 +2911,7 @@ impl Pages<'_> {
                 }
             }
             Effect::Flash { partition, place, pick } => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+                let slot = skyward_vab::booted_slot()?;
                 self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, slot));
             }
             Effect::Cancel => self.cancel_install(now)?,
@@ -3076,14 +3098,14 @@ impl Pages<'_> {
             // A partition that will not mount, or is in use, is the
             // page's to report; the recovery carries on.
             Effect::Mount(base) => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+                let slot = skyward_vab::booted_slot()?;
                 if let Err(e) = skyward_vab::mount_one(slot, &base) {
                     self.app.mount_failed(MountFailure { mounting: true, base, detail: format!("{e:#}") });
                 }
                 self.app.set_mounts(self.mounts());
             }
             Effect::Unmount(base) => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+                let slot = skyward_vab::booted_slot()?;
                 if let Err(e) = skyward_vab::unmount_one(slot, &base) {
                     self.app.mount_failed(MountFailure { mounting: false, base, detail: format!("{e:#}") });
                 }
@@ -3297,7 +3319,7 @@ impl Pages<'_> {
     /// the page's to report, with what to do first.
     fn relabel(&mut self, now: u64) -> Result<()> {
         ensure!(self.relabeler.is_none(), "relabeling is under way already");
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        let slot = skyward_vab::booted_slot()?;
         match relabel::rule_files(slot) {
             Ok(rules) => {
                 self.relabeler = Some(filework::Worker::start(filework::Task::Relabel { rules })?);
@@ -3443,7 +3465,7 @@ impl Pages<'_> {
     /// boot.
     fn enter_recovery(&mut self) -> Result<()> {
         skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)?;
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        let slot = skyward_vab::booted_slot()?;
         crate::prepare(self.cfg, slot)?;
         self.read_at = Instant::now();
         read_details(self.cfg, &mut self.info, &mut self.unread.details, &mut self.app)?;

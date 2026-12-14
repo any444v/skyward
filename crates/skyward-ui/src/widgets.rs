@@ -314,26 +314,51 @@ pub fn status_bar(c: &mut Canvas, t: &Theme, f: &Fonts, bar: &Bar, ink: Rgba) {
     }
     // From the battery leftwards: the network's fan, the data partition's
     // lock, the slot's badge, the temperature, and leftmost, as the stock
-    // bar keeps it, how fast data goes.
+    // bar keeps it, how fast data goes; beside a notch, only those that
+    // keep clear of it, the rest left out from the first that does not.
     let gap = m.dp(MARK_GAP_DP);
     let mut left = right;
+    let fits = |left: f32, w: f32| left - w >= m.status_limit;
+    let mut room = true;
     if let Some(w) = &bar.wlan {
-        left = wlan_mark(c, t, w, right, cy, ink);
+        room = fits(right, wlan_mark_w(t));
+        if room {
+            left = wlan_mark(c, t, w, right, cy, ink);
+        }
     }
-    if let Some(open) = bar.data {
+    if let Some(open) = bar.data
+        && room
+    {
         let (art, ox, oy, w) = lock_mark(t, open, left - gap, cy, ink);
-        c.lay(&art, ox, oy, 1.0);
-        left -= gap + w;
+        room = fits(left, gap + w);
+        if room {
+            c.lay(&art, ox, oy, 1.0);
+            left -= gap + w;
+        }
     }
-    if let Some(slot) = bar.slot {
+    if let Some(slot) = bar.slot
+        && room
+    {
         let (art, ox, oy, w) = badge(t, f, slot, left - gap, cy, ink);
-        c.lay(&art, ox, oy, 1.0);
-        left -= gap + w;
+        room = fits(left, gap + w);
+        if room {
+            c.lay(&art, ox, oy, 1.0);
+            left -= gap + w;
+        }
     }
-    if let Some(tenths) = bar.temp {
-        left = speed(c, t, f, &fmt::degrees(tenths), "°C", left - gap, cy, ink);
+    if let Some(tenths) = bar.temp
+        && room
+    {
+        let degrees = fmt::degrees(tenths);
+        room = fits(left, gap + speed_w(t, f, &degrees, "°C"));
+        if room {
+            left = speed(c, t, f, &degrees, "°C", left - gap, cy, ink);
+        }
     }
-    if let Some(w) = &bar.wlan {
+    if let Some(w) = &bar.wlan
+        && room
+        && fits(left, gap + speed_w(t, f, &w.speed, w.unit))
+    {
         speed(c, t, f, &w.speed, w.unit, left - gap, cy, ink);
     }
 }
@@ -490,6 +515,12 @@ const ARROW_ROUND_DP: (f32, f32) = (0.63, 0.33);
 /// The network joined, left of `right` and on the bar's middle `cy`: the
 /// fan, its arcs lit as far as the signal reaches, and the arrows out and
 /// in, each lit while data goes that way. Returns where it starts.
+/// How wide the network's fan and arrows are, as `wlan_mark` draws them.
+fn wlan_mark_w(t: &Theme) -> f32 {
+    let m = &t.m;
+    m.dp(ARROWS_IN_DP) + m.dp(FAN_LEFT_OF_ARROWS_DP) + m.dp(FAN_OUTER_DP.1) * FAN_HALF.sin()
+}
+
 fn wlan_mark(c: &mut Canvas, t: &Theme, w: &WlanMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
     let dim = t.pal.battery.empty;
@@ -551,6 +582,13 @@ fn round_triangle(c: &mut Canvas, corners: [(f32, f32); 3], radii: [f32; 3], col
 const SPEED_PX_DP: f32 = 6.9;
 const SPEED_UNIT_PX_DP: f32 = 6.23;
 const SPEED_BASES_DP: (f32, f32) = (-2.03, 5.97);
+
+/// How wide `speed` writes `figures` over `unit`.
+fn speed_w(t: &Theme, f: &Fonts, figures: &str, unit: &str) -> f32 {
+    let m = &t.m;
+    let (a, b) = (f.speed.ink_span(figures, m.dp(SPEED_PX_DP)), f.speed.ink_span(unit, m.dp(SPEED_UNIT_PX_DP)));
+    (a.1 - a.0).max(b.1 - b.0)
+}
 
 /// Figures over their unit, as the stock bar tells how fast data goes: the
 /// two lines centred on one another and ending at `right`. Returns where
@@ -3354,6 +3392,35 @@ mod tests {
         assert_eq!(at(954, 75), dim, "the inner arc");
         assert_eq!(at(954, 88), t.pal.status, "the slice");
         assert_eq!((at(975, 84), at(975, 91)), (dim, dim), "the arrows");
+    }
+
+    #[test]
+    fn beside_a_notch_the_bar_keeps_clear_of_it_and_leaves_out_what_does_not_fit() {
+        // The Note 6 Pro: 1080 pixels across, 2.75 a dp, corners of 96 and
+        // a notch from 237 to 843 reaching 88 down.
+        let cut = crate::theme::Cutout { left: 237.0, right: 843.0, bottom: 88.0 };
+        let t = Theme::dark(1080, 2280, 2.75).around(Some(cut), 96.0);
+        let f = crate::font::bundled();
+        let mut c = Canvas::filled(1080, 120, t.pal.bg);
+        let wlan = Some(WlanMark { level: 3, receiving: true, sending: true, speed: "0.00".into(), unit: "KB/s" });
+        let bar = Bar { clock: "14:52", battery: Some((45, Some(Bolt::Charging))), wlan, data: Some(false), slot: None, temp: Some(383) };
+        status_bar(&mut c, &t, &f, &bar, t.pal.status);
+        let inked = |x: u32| (0..120).any(|y| c.data[((y * 1080 + x) * 4) as usize] > 60);
+        assert!((237..843).all(|x| !inked(x)), "nothing is drawn under the notch");
+        assert!((0..237).any(inked), "the clock stands left of it");
+        let right: Vec<u32> = (843..1080).filter(|&x| inked(x)).collect();
+        assert!(right.first().is_some_and(|&x| x >= 843), "the marks keep clear of it: {:?}", right.first());
+        // Battery, fan and the data partition's lock fit; the rest do not.
+        let mut marks: Vec<(u32, u32)> = Vec::new();
+        for &x in &right {
+            match marks.last_mut() {
+                Some(m) if x <= m.1 + 5 => m.1 = x + 1,
+                _ => marks.push((x, x + 1)),
+            }
+        }
+        assert_eq!(marks.len(), 4, "lock, fan, battery and bolt: {marks:?}");
+        assert!(right.last().is_some_and(|&x| x < 1080 - 15), "and of the corner: {:?}", right.last());
+        assert!((t.m.status_cy - 44.0).abs() < 0.01, "they are centred down the notch");
     }
 
     #[test]

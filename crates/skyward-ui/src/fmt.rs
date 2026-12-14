@@ -29,7 +29,7 @@ pub fn ram(kib: u64) -> String {
 }
 
 /// Marketed storage size in GB: the smallest power of two (in GiB) that holds
-/// the userdata partition.
+/// the disk userdata is on.
 pub fn capacity_gb(total: u64) -> u64 {
     let gib = total as f64 / GIB;
     let mut gb = 8;

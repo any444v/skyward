@@ -22,7 +22,7 @@ use crate::search;
 use crate::settings::Settings;
 use crate::term::{self, Term, TermKey};
 use crate::texts;
-use crate::theme::Theme;
+use crate::theme::{Cutout, Theme};
 use crate::widgets::{self, Bar, Bolt, Cap, Layer, WlanMark};
 use skyward_info::DeviceInfo;
 use skyward_install::{Candidate as FlashCandidate, Event, ImageKind, Outcome, Place as FlashPlace, Reflash, Refusal, Stage, Target as FlashTarget};
@@ -1419,6 +1419,8 @@ pub struct App {
     split: Option<split::Split>,
     /// How round the screen's corners are, in pixels.
     corners: f32,
+    /// The notch the screen is cut around, on phones with one.
+    cutout: Option<Cutout>,
     dirty: bool,
     w: u32,
     h: u32,
@@ -1500,6 +1502,7 @@ impl App {
             backdrop: None,
             split,
             corners: 0.0,
+            cutout: None,
             dirty: true,
             w,
             h,
@@ -1582,13 +1585,17 @@ impl App {
         self.corners = radius;
     }
 
+    /// The screen is cut around `cutout` at its top: the status bar keeps
+    /// beside it.
+    pub fn set_cutout(&mut self, cutout: Option<Cutout>) {
+        self.cutout = cutout;
+    }
+
     pub fn theme(&self) -> Theme {
         let w = self.pane_w();
-        if self.state.dark {
-            Theme::dark(w, self.h, self.px_per_dp)
-        } else {
-            Theme::light(w, self.h, self.px_per_dp)
-        }
+        let t = if self.state.dark { Theme::dark(w, self.h, self.px_per_dp) } else { Theme::light(w, self.h, self.px_per_dp) };
+        // Only a theme as wide as the screen has its status bar under the notch.
+        if w == self.w { t.around(self.cutout, self.corners) } else { t }
     }
 
     pub fn screen(&self) -> Screen {

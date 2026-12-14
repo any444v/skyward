@@ -159,6 +159,18 @@ pub struct Metrics {
     pub status_bolt_right: f32,
     pub status_cy: f32,
     pub status_px: f32,
+    /// How far left the marks on the bar's right may reach: past a notch's
+    /// right end, on a screen cut around one.
+    pub status_limit: f32,
+}
+
+/// A notch at the screen's top, in pixels: where it starts and ends across,
+/// and how far down it reaches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cutout {
+    pub left: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 
 impl Metrics {
@@ -185,6 +197,26 @@ impl Theme {
         Theme { pal: DARK, hero: DARK_HERO, m: metrics(w, h, px_per_dp), dark: true }
     }
 
+    /// This theme with its status bar beside `cutout`, on a screen whose
+    /// corners are rounded to `corners` pixels: the bar is as tall as the
+    /// notch, its marks centred down it, the clock to the notch's left and
+    /// the rest to its right, each side as far in from the screen's edge as
+    /// the corner leaves room for and a little more.
+    pub fn around(mut self, cutout: Option<Cutout>, corners: f32) -> Theme {
+        let Some(cut) = cutout else { return self };
+        let m = &mut self.m;
+        m.status_cy = cut.bottom / 2.0;
+        let rise = (corners - m.status_cy).max(0.0);
+        let inset = corners - (corners * corners - rise * rise).max(0.0).sqrt();
+        m.status_x = inset + m.dp(STATUS_PAD_DP);
+        m.status_right = m.status_x;
+        m.status_bolt_right = m.status_right - m.dp(4.0);
+        // A notch narrows downwards from its top, where its ends are
+        // given, so marks centred lower down are clear of it up to there.
+        m.status_limit = cut.right;
+        self
+    }
+
     /// This theme with every card as it shows behind a row held down.
     pub fn pressed(&self) -> Theme {
         let mut t = *self;
@@ -193,6 +225,9 @@ impl Theme {
         t
     }
 }
+
+/// Room between a status bar beside a notch and the screen's corners, in dp.
+const STATUS_PAD_DP: f32 = 10.0;
 
 fn metrics(w: u32, h: u32, px_per_dp: f32) -> Metrics {
     let dp = |v: f32| v * px_per_dp;
@@ -261,6 +296,7 @@ fn metrics(w: u32, h: u32, px_per_dp: f32) -> Metrics {
         status_bolt_right: dp(36.0),
         status_cy: dp(25.7),
         status_px: dp(14.1),
+        status_limit: 0.0,
     }
 }
 

@@ -256,11 +256,8 @@ impl App {
 
     /// Theme formatted for the full display width (status bar, toast, charging).
     pub(super) fn full_theme(&self) -> Theme {
-        if self.state.dark {
-            Theme::dark(self.w, self.h, self.px_per_dp)
-        } else {
-            Theme::light(self.w, self.h, self.px_per_dp)
-        }
+        let t = if self.state.dark { Theme::dark(self.w, self.h, self.px_per_dp) } else { Theme::light(self.w, self.h, self.px_per_dp) };
+        t.around(self.cutout, self.corners)
     }
 
     /// Which home sidebar item corresponds to the currently active detail tree.

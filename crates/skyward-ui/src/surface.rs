@@ -916,3 +916,412 @@ pub mod kms {
         }
     }
 }
+
+/// The panel through the kernel's framebuffer device, on phones whose
+/// display driver has no KMS: Qualcomm's MDSS driver of the SDM660 family
+/// and older, as the Redmi Note 6 Pro's kernel carries it. The buffer is
+/// twice the screen's height, a frame drawn into the half not shown and
+/// panned to; the driver sends the panel a frame at each pan.
+#[cfg(target_os = "android")]
+pub mod fbdev {
+    use super::*;
+    use anyhow::{anyhow, Context};
+    use std::fs::{File, OpenOptions};
+    use std::os::fd::AsRawFd;
+
+    const FBIOGET_VSCREENINFO: libc::c_int = 0x4600;
+    const FBIOPUT_VSCREENINFO: libc::c_int = 0x4601;
+    const FBIOGET_FSCREENINFO: libc::c_int = 0x4602;
+    const FBIOPAN_DISPLAY: libc::c_int = 0x4606;
+    const FBIOBLANK: libc::c_int = 0x4611;
+    const FB_BLANK_UNBLANK: libc::c_ulong = 0;
+    const FB_BLANK_POWERDOWN: libc::c_ulong = 4;
+    const FB_ACTIVATE_NOW: u32 = 0;
+    const FB_ACTIVATE_FORCE: u32 = 128;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    struct Bitfield {
+        offset: u32,
+        length: u32,
+        msb_right: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    struct VarInfo {
+        xres: u32,
+        yres: u32,
+        xres_virtual: u32,
+        yres_virtual: u32,
+        xoffset: u32,
+        yoffset: u32,
+        bits_per_pixel: u32,
+        grayscale: u32,
+        red: Bitfield,
+        green: Bitfield,
+        blue: Bitfield,
+        transp: Bitfield,
+        nonstd: u32,
+        activate: u32,
+        height: u32,
+        width: u32,
+        accel_flags: u32,
+        pixclock: u32,
+        left_margin: u32,
+        right_margin: u32,
+        upper_margin: u32,
+        lower_margin: u32,
+        hsync_len: u32,
+        vsync_len: u32,
+        sync: u32,
+        vmode: u32,
+        rotate: u32,
+        colorspace: u32,
+        reserved: [u32; 4],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, Debug)]
+    struct FixInfo {
+        id: [u8; 16],
+        smem_start: libc::c_ulong,
+        smem_len: u32,
+        kind: u32,
+        type_aux: u32,
+        visual: u32,
+        xpanstep: u16,
+        ypanstep: u16,
+        ywrapstep: u16,
+        line_length: u32,
+        mmio_start: libc::c_ulong,
+        mmio_len: u32,
+        accel: u32,
+        capabilities: u16,
+        reserved: [u16; 2],
+    }
+
+    /// Where each channel of a canvas pixel goes in the buffer's.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Layout {
+        /// Bytes red, green, blue, alpha: the canvas's own.
+        Rgba,
+        /// Bytes blue, green, red, alpha.
+        Bgra,
+        /// Any other 32-bit layout, by the channels' bit offsets.
+        Shifts { red: u32, green: u32, blue: u32, alpha: Option<u32> },
+    }
+
+    fn layout(v: &VarInfo) -> Result<Layout> {
+        if v.bits_per_pixel != 32 {
+            return Err(anyhow!("the framebuffer has {} bits a pixel, not 32", v.bits_per_pixel));
+        }
+        for (name, f) in [("red", v.red), ("green", v.green), ("blue", v.blue)] {
+            if f.length != 8 || f.offset > 24 || f.msb_right != 0 {
+                return Err(anyhow!("the framebuffer's {name} is {f:?}, not a byte"));
+            }
+        }
+        let alpha = (v.transp.length == 8).then_some(v.transp.offset);
+        Ok(match (v.red.offset, v.green.offset, v.blue.offset) {
+            (0, 8, 16) => Layout::Rgba,
+            (16, 8, 0) => Layout::Bgra,
+            (red, green, blue) => Layout::Shifts { red, green, blue, alpha },
+        })
+    }
+
+    fn ioctl<T>(fd: &File, request: libc::c_int, arg: *mut T, what: &str) -> Result<()> {
+        if unsafe { libc::ioctl(fd.as_raw_fd(), request as _, arg) } < 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| what.to_string());
+        }
+        Ok(())
+    }
+
+    fn blank(fd: &File, how: libc::c_ulong) -> Result<()> {
+        if unsafe { libc::ioctl(fd.as_raw_fd(), FBIOBLANK as _, how) } < 0 {
+            return Err(std::io::Error::last_os_error()).context(if how == FB_BLANK_UNBLANK { "unblank the panel" } else { "blank the panel" });
+        }
+        Ok(())
+    }
+
+    pub struct FbSurface {
+        fb: File,
+        var: VarInfo,
+        map: *mut u8,
+        len: usize,
+        pitch: usize,
+        /// How many screens the buffer holds: two where the driver gave
+        /// room for them, else one, drawn into as it is shown.
+        pages: u32,
+        /// The page the next frame goes into.
+        back: u32,
+        on: bool,
+        layout: Layout,
+        summary: String,
+    }
+
+    // The mapping is the surface's own, as a KMS surface's buffers are.
+    unsafe impl Send for FbSurface {}
+
+    impl FbSurface {
+        /// The framebuffer device ueventd makes, where it makes it.
+        pub const PATHS: [&str; 2] = ["/dev/graphics/fb0", "/dev/fb0"];
+
+        pub fn open() -> Result<Self> {
+            let path = Self::PATHS
+                .iter()
+                .find(|p| std::path::Path::new(p).exists())
+                .ok_or_else(|| anyhow!("no framebuffer device at {:?}", Self::PATHS))?;
+            let fb = OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("open {path}"))?;
+            // The panel may have been left blank by a recovery that ran
+            // before; a panel already lit takes no harm from this.
+            let _ = blank(&fb, FB_BLANK_UNBLANK);
+            let mut var = VarInfo::default();
+            ioctl(&fb, FBIOGET_VSCREENINFO, &mut var, "read the screen's variable information")?;
+            // Room for two screens, as Android's own recovery asks for.
+            let mut want = var;
+            want.yres_virtual = var.yres * 2;
+            want.xoffset = 0;
+            want.yoffset = 0;
+            want.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+            if ioctl(&fb, FBIOPUT_VSCREENINFO, &mut want, "ask for two screens").is_ok() {
+                ioctl(&fb, FBIOGET_VSCREENINFO, &mut var, "read the screen's variable information")?;
+            }
+            let mut fix = FixInfo::default();
+            ioctl(&fb, FBIOGET_FSCREENINFO, &mut fix, "read the screen's fixed information")?;
+            let layout = layout(&var)?;
+            let pitch = fix.line_length as usize;
+            let (w, h) = (var.xres, var.yres);
+            if pitch < w as usize * 4 {
+                return Err(anyhow!("a line of {pitch} bytes is too short for {w} pixels"));
+            }
+            let screen = pitch * h as usize;
+            let pages = if var.yres_virtual >= h * 2 && fix.smem_len as usize >= screen * 2 { 2 } else { 1 };
+            let len = screen * pages as usize;
+            let map = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fb.as_raw_fd(), 0) };
+            if map == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error()).context("map the framebuffer");
+            }
+            let id = String::from_utf8_lossy(&fix.id).trim_end_matches('\0').to_string();
+            let summary = format!("framebuffer {path} ({id}) {w}x{h}, {pages} pages, {layout:?}, line {pitch} bytes");
+            let mut s = FbSurface { fb, var, map: map.cast(), len, pitch, pages, back: if pages == 2 { 1 } else { 0 }, on: true, layout, summary };
+            // Show the first page, as the frames after it expect.
+            s.var.yoffset = 0;
+            s.pan()?;
+            Ok(s)
+        }
+
+        pub fn describe(&self) -> &str {
+            &self.summary
+        }
+
+        pub fn is_on(&self) -> bool {
+            self.on
+        }
+
+        pub fn is_off(&self) -> bool {
+            !self.on
+        }
+
+        /// The framebuffer has no low-power mode: the panel goes off.
+        pub fn rest(&mut self) -> Result<()> {
+            self.turn_off()
+        }
+
+        pub fn turn_off(&mut self) -> Result<()> {
+            if !self.on {
+                return Ok(());
+            }
+            blank(&self.fb, FB_BLANK_POWERDOWN)?;
+            self.on = false;
+            Ok(())
+        }
+
+        /// The panel runs at the one refresh the framebuffer drives.
+        pub fn speed_up(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn pan(&mut self) -> Result<()> {
+            self.var.xoffset = 0;
+            self.var.activate = FB_ACTIVATE_NOW;
+            let mut var = self.var;
+            ioctl(&self.fb, FBIOPAN_DISPLAY, &mut var, "pan the framebuffer")
+        }
+    }
+
+    impl Drop for FbSurface {
+        fn drop(&mut self) {
+            unsafe { libc::munmap(self.map.cast(), self.len) };
+        }
+    }
+
+    impl Surface for FbSurface {
+        fn size(&self) -> (u32, u32) {
+            (self.var.xres, self.var.yres)
+        }
+
+        fn present(&mut self, canvas: &Canvas) -> Result<()> {
+            let (w, h) = self.size();
+            if (canvas.w, canvas.h) != (w, h) {
+                return Err(anyhow!("canvas {}x{} does not match the display {w}x{h}", canvas.w, canvas.h));
+            }
+            if !self.on {
+                blank(&self.fb, FB_BLANK_UNBLANK)?;
+                self.on = true;
+            }
+            let row = w as usize * 4;
+            let base = self.back as usize * self.pitch * h as usize;
+            let dst = unsafe { std::slice::from_raw_parts_mut(self.map, self.len) };
+            let layout = self.layout;
+            for y in 0..h as usize {
+                let src = &canvas.data[y * row..(y + 1) * row];
+                let at = base + y * self.pitch;
+                let out = &mut dst[at..at + row];
+                match layout {
+                    Layout::Rgba => out.copy_from_slice(src),
+                    Layout::Bgra => {
+                        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                            *o = [s[2], s[1], s[0], s[3]];
+                        }
+                    }
+                    Layout::Shifts { red, green, blue, alpha } => {
+                        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                            let mut px = u32::from(s[0]) << red | u32::from(s[1]) << green | u32::from(s[2]) << blue;
+                            if let Some(a) = alpha {
+                                px |= u32::from(s[3]) << a;
+                            }
+                            *o = px.to_le_bytes();
+                        }
+                    }
+                }
+            }
+            self.var.yoffset = self.back * h;
+            self.pan()?;
+            self.back = (self.back + 1) % self.pages;
+            Ok(())
+        }
+
+        /// The driver has sent the frame by the time the pan returns.
+        fn settle(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn var(red: u32, green: u32, blue: u32, transp: (u32, u32)) -> VarInfo {
+            let field = |offset, length| Bitfield { offset, length, msb_right: 0 };
+            VarInfo {
+                bits_per_pixel: 32,
+                red: field(red, 8),
+                green: field(green, 8),
+                blue: field(blue, 8),
+                transp: field(transp.0, transp.1),
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn the_layout_is_read_off_the_channels() {
+            assert_eq!(layout(&var(0, 8, 16, (24, 8))).unwrap(), Layout::Rgba);
+            assert_eq!(layout(&var(16, 8, 0, (24, 8))).unwrap(), Layout::Bgra);
+            assert_eq!(layout(&var(24, 16, 8, (0, 0))).unwrap(), Layout::Shifts { red: 24, green: 16, blue: 8, alpha: None });
+            let mut sixteen = var(11, 5, 0, (0, 0));
+            sixteen.bits_per_pixel = 16;
+            assert!(layout(&sixteen).is_err());
+        }
+
+        #[test]
+        fn the_kernel_structures_are_as_large_as_the_kernel_s() {
+            assert_eq!(std::mem::size_of::<VarInfo>(), 160);
+            assert_eq!(std::mem::size_of::<FixInfo>(), 80);
+        }
+    }
+}
+
+/// The panel, through KMS where the display driver has it, else through
+/// the framebuffer device.
+#[cfg(target_os = "android")]
+pub enum Display {
+    Kms(kms::KmsSurface),
+    Fb(fbdev::FbSurface),
+}
+
+#[cfg(target_os = "android")]
+impl Display {
+    /// KMS on `card` where the card is there, else the framebuffer.
+    pub fn open(card: &str) -> Result<Self> {
+        if std::path::Path::new(card).exists() {
+            return Ok(Display::Kms(kms::KmsSurface::open(card)?));
+        }
+        Ok(Display::Fb(fbdev::FbSurface::open()?))
+    }
+
+    pub fn describe(&self) -> &str {
+        match self {
+            Display::Kms(s) => s.describe(),
+            Display::Fb(s) => s.describe(),
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        match self {
+            Display::Kms(s) => s.is_on(),
+            Display::Fb(s) => s.is_on(),
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        match self {
+            Display::Kms(s) => s.is_off(),
+            Display::Fb(s) => s.is_off(),
+        }
+    }
+
+    pub fn rest(&mut self) -> Result<()> {
+        match self {
+            Display::Kms(s) => s.rest(),
+            Display::Fb(s) => s.rest(),
+        }
+    }
+
+    pub fn turn_off(&mut self) -> Result<()> {
+        match self {
+            Display::Kms(s) => s.turn_off(),
+            Display::Fb(s) => s.turn_off(),
+        }
+    }
+
+    pub fn speed_up(&mut self) -> Result<()> {
+        match self {
+            Display::Kms(s) => s.speed_up(),
+            Display::Fb(s) => s.speed_up(),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Surface for Display {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Display::Kms(s) => s.size(),
+            Display::Fb(s) => s.size(),
+        }
+    }
+
+    fn present(&mut self, canvas: &Canvas) -> Result<()> {
+        match self {
+            Display::Kms(s) => s.present(canvas),
+            Display::Fb(s) => s.present(canvas),
+        }
+    }
+
+    fn settle(&mut self) -> Result<()> {
+        match self {
+            Display::Kms(s) => s.settle(),
+            Display::Fb(s) => s.settle(),
+        }
+    }
+}

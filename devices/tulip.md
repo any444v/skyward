@@ -20,9 +20,12 @@ Works on the phone:
 - Wi-Fi: scanning, joining, DHCP and the internet check;
 - vibration: the click, the ticks and the strength slider;
 - the status bar beside the notch, and the About page (storage, battery,
-  verified boot).
+  verified boot);
+- installing LineageOS's own zip over adb sideload, over the same build: the
+  script rewrites super's partitions and `boot`, `recovery` is left as it was,
+  and the system starts after.
 
-Not tried yet: installing a package, sideload, backup and restore, wipe,
+Not tried yet: backup and restore, wipe,
 unlocking with a PIN or password, the screenshot from the screen, and the reboot
 menu's targets.
 
@@ -33,6 +36,12 @@ Known gaps:
 - `wlan_mac.bin` is not on `persist` on the phone it was tried on, so the WLAN
   driver uses its own default MAC address.
 - The battery driver reports one charge cycle; that is what the kernel says.
+- A mouse or keyboard on OTG is seen by the kernel, but Skyward reads only
+  the touchscreen and the phone's buttons, on every phone.
+- LineageOS builds whose `system` image has no free room fail to put
+  `addon.d` back after an install (`cp: short write: No space left on
+  device`), and leave `50-lineage.sh` empty; any recovery hits this, and the
+  build should keep some room in `system`.
 
 ## What is different about the phone
 
@@ -46,6 +55,13 @@ Known gaps:
   says so with `androidboot.super_partition=system`; Skyward follows it and
   reads the names of super's block devices from the metadata.
 - **`/metadata` is on `logdump`**, as the recovery's own fstab says.
+- **Installing over the running system.** Without slots, an install script
+  writes the very partitions the phone's own services (modem, Wi-Fi, keys)
+  run from. Skyward keeps their files in memory, lets the mounts go and
+  renames their device-mapper devices to `<name>-held`, so the script maps
+  super's partitions afresh under their own names. LineageOS's recovery has
+  `/firmware` as a link to `/vendor/firmware_mnt`, so the modem partition is
+  not bound over it a second time.
 - **No KMS.** The MDSS display driver of the SDM660 family has only fbdev, so
   Skyward draws into `/dev/graphics/fb0` and pans between two frames. The
   backlight is the LED `lcd-backlight` under `/sys/class/leds`.

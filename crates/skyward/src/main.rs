@@ -465,7 +465,7 @@ fn main() -> Result<()> {
 }
 
 fn booted_slot() -> Result<skyward_vab::Slot> {
-    skyward_vab::current_slot()?.context("not an A/B device")
+    skyward_vab::booted_slot()
 }
 
 fn lp(super_dev: &Path, slot: Option<u32>) -> Result<()> {
@@ -789,6 +789,13 @@ fn recovery() -> Result<()> {
         let kept = settings::read()?;
         #[cfg(target_os = "android")]
         skyward_sys::usb::set_adb(kept.adb());
+        // MTP's rules start adbd only while sys.usb.config_disable is 0, as
+        // Xiaomi's recoveries set it; a recovery built from AOSP sources
+        // leaves it unset, and adbd would never come back after the port
+        // goes to "mtp,adb".
+        if skyward_sys::prop("sys.usb.config_disable").is_none() {
+            skyward_sys::set_prop("sys.usb.config_disable", "0")?;
+        }
         let rest = skyward_sys::usb::resting();
         // A recovery that ended with a function of its own in the port took
         // the port with it; going through "none" takes that function off.

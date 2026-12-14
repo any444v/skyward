@@ -479,16 +479,37 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
 /// whose mount point is in `busy` still has files in use; it only leaves
 /// the tree, and those files and its device stay until let go. /metadata
 /// stays mounted for the update.
+///
+/// On a phone without slots the update writes the very partitions the busy
+/// devices map, and its script maps them again by their names in super, so
+/// a busy device gives up its name: it keeps reading what it read, from
+/// files held in memory, under a name of its own.
 pub fn release_partitions(slot: Slot, busy: &[PathBuf]) -> Result<()> {
     for m in mounted_partitions(slot)?.into_iter().rev() {
         if busy.contains(&m.mount_point) {
             mount::umount_detach_over(&m.mount_point)?;
+            if slot == Slot::Only {
+                let held = held_name(&m.partition)?;
+                dm::rename(&m.partition, &held)?;
+            }
         } else {
             mount::umount_over(&m.mount_point)?;
             snapshots::unmap_snapshot(&m.partition)?;
         }
     }
     Ok(())
+}
+
+/// The first name of the form `{partition}-held`, `{partition}-held-2`, …
+/// no device-mapper device has yet: an install before may have left one.
+fn held_name(partition: &str) -> Result<String> {
+    for n in 1.. {
+        let name = if n == 1 { format!("{partition}-held") } else { format!("{partition}-held-{n}") };
+        if dm::status(&name)?.is_none() {
+            return Ok(name);
+        }
+    }
+    unreachable!("the names run out")
 }
 
 /// Undo `mount_partitions`: unmount the slot's partitions where their own

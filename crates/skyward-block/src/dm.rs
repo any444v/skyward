@@ -141,6 +141,7 @@ const fn request(nr: u32) -> u32 {
 
 const DM_DEV_CREATE: u32 = request(3);
 const DM_DEV_REMOVE: u32 = request(4);
+const DM_DEV_RENAME: u32 = request(5);
 const DM_DEV_SUSPEND: u32 = request(6);
 const DM_DEV_STATUS: u32 = request(7);
 const DM_TABLE_LOAD: u32 = request(9);
@@ -187,6 +188,20 @@ fn table_load(name: &str, targets: &[Target], readonly: bool) -> Result<Vec<u8>>
     }
     let mut buf = io.as_bytes().to_vec();
     buf.extend_from_slice(&body);
+    Ok(buf)
+}
+
+/// The DM_DEV_RENAME argument: the ioctl header naming the device, then
+/// its new name, NUL-terminated and padded to 8 bytes.
+fn rename_args(name: &str, new_name: &str) -> Result<Vec<u8>> {
+    ensure!(!new_name.is_empty() && new_name.len() < DM_NAME_LEN, "device-mapper name {new_name:?}");
+    let mut io = DmIoctl::new(name)?;
+    let body = (new_name.len() + 1).next_multiple_of(8);
+    io.data_start = size_of::<DmIoctl>() as u32;
+    io.data_size = (size_of::<DmIoctl>() + body) as u32;
+    let mut buf = io.as_bytes().to_vec();
+    buf.extend_from_slice(new_name.as_bytes());
+    buf.resize(size_of::<DmIoctl>() + body, 0);
     Ok(buf)
 }
 
@@ -296,6 +311,12 @@ mod sys {
     pub fn remove(name: &str) -> Result<()> {
         let mut io = DmIoctl::new(name)?;
         call(&control()?, DM_DEV_REMOVE, io.as_mut_bytes()).with_context(|| format!("remove device-mapper device {name}"))
+    }
+
+    /// Call device `name`, which may be in use, `new_name` from now on.
+    pub fn rename(name: &str, new_name: &str) -> Result<()> {
+        let mut args = rename_args(name, new_name)?;
+        call(&control()?, DM_DEV_RENAME, &mut args).with_context(|| format!("rename device-mapper device {name} to {new_name}"))
     }
 
     /// Give device `name`, which may be in use, `targets` as its table,
@@ -421,6 +442,10 @@ mod sys {
         bail!("this host has no device-mapper to remove {name}")
     }
 
+    pub fn rename(name: &str, new_name: &str) -> Result<()> {
+        bail!("this host has no device-mapper to rename {name} to {new_name}")
+    }
+
     pub fn reload(name: &str, _targets: &[Target], _readonly: bool) -> Result<()> {
         bail!("this host has no device-mapper to reload {name}")
     }
@@ -434,7 +459,7 @@ mod sys {
     }
 }
 
-pub use sys::{activate, create, readonly, reload, remove, status, table, table_status, target_version};
+pub use sys::{activate, create, readonly, reload, remove, rename, status, table, table_status, target_version};
 
 #[cfg(test)]
 mod tests {
@@ -444,6 +469,17 @@ mod tests {
     fn request_codes_match_the_kernel_header() {
         assert_eq!(DM_DEV_CREATE, 0xc138_fd03);
         assert_eq!(DM_TABLE_LOAD, 0xc138_fd09);
+        assert_eq!(DM_DEV_RENAME, 0xc138_fd05);
+    }
+
+    #[test]
+    fn a_rename_carries_the_new_name_after_the_header() {
+        let buf = rename_args("system", "system-held").unwrap();
+        let (io, rest) = DmIoctl::read_from_prefix(&buf).unwrap();
+        assert_eq!(&io.name[..7], b"system\0");
+        assert_eq!((io.data_start, io.data_size as usize), (312, buf.len()));
+        assert_eq!(rest, b"system-held\0\0\0\0\0");
+        assert!(rename_args("system", "").is_err());
     }
 
     #[test]

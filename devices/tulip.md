@@ -37,14 +37,14 @@ Works on the phone:
 - userspace fastbootd, when misc asks for it (`fastboot getvar` answers with
   `is-userspace: yes`), and leaving it back to the recovery;
 - the reboot menu's System, Bootloader and Power off;
-- decrypting `/data` with the screen lock's password;
+- decrypting `/data` with the screen lock's PIN;
 - written to `recovery` with `fastboot flash recovery` (with `recovery` left
   out of `foreign`): it starts with Vol+ and Power and from `adb reboot
   recovery`; the reboot menu's Recovery and Fastboot, `adb reboot fastboot`
   and `fastboot reboot recovery` all come back to it.
 
-Not tried yet: restoring the system's or the data partition's parts of a
-backup, and EDL.
+Not tried yet: unlocking with a password or a pattern, restoring the
+system's or the data partition's parts of a backup, and EDL.
 
 Known gaps:
 

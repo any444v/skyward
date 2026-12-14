@@ -20,6 +20,10 @@ pub use snapshots::Merge;
 pub enum Slot {
     A,
     B,
+    /// The one set of partitions of a phone without slots, as the Redmi
+    /// Note 6 Pro: its partitions carry no suffix, and super keeps its
+    /// metadata in the first copy.
+    Only,
 }
 
 impl Slot {
@@ -27,6 +31,7 @@ impl Slot {
         match self {
             Slot::A => "_a",
             Slot::B => "_b",
+            Slot::Only => "",
         }
     }
 
@@ -34,13 +39,14 @@ impl Slot {
         match self {
             Slot::A => "A",
             Slot::B => "B",
+            Slot::Only => "",
         }
     }
 
     /// The slot's metadata copy in super.
     pub fn number(self) -> u32 {
         match self {
-            Slot::A => 0,
+            Slot::A | Slot::Only => 0,
             Slot::B => 1,
         }
     }
@@ -49,6 +55,7 @@ impl Slot {
         match self {
             Slot::A => Slot::B,
             Slot::B => Slot::A,
+            Slot::Only => Slot::Only,
         }
     }
 
@@ -78,6 +85,12 @@ pub fn current_slot() -> Result<Option<Slot>> {
         None => Ok(None),
         Some(s) => Slot::from_suffix(&s).map(Some).ok_or_else(|| anyhow!("slot suffix {s:?}")),
     }
+}
+
+/// The slot whose partitions the phone runs from: the booted one, or the
+/// only one of a phone without slots.
+pub fn booted_slot() -> Result<Slot> {
+    Ok(current_slot()?.unwrap_or(Slot::Only))
 }
 
 /// Virtual A/B update phase as libsnapshot records it. Anything but `None`

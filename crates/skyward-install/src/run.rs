@@ -654,7 +654,7 @@ fn reflash(ctx: &Context, kept: &Kept, next: Result<Slot>) {
 fn remount_metadata() -> Result<()> {
     let metadata = Path::new(METADATA);
     if !skyward_block::mount::is_mount_point(metadata)? {
-        skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), metadata)?;
+        skyward_block::mount::mount_ro(&skyward_block::metadata_partition(), metadata)?;
     }
     Ok(())
 }
@@ -820,7 +820,7 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         }
     }
     let dir = Path::new(skyward_block::BY_NAME);
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::booted_slot()?;
     // A super that does not read lists no partition to write into.
     let rooms = skyward_vab::slot_rooms(slot).unwrap_or_else(|e| {
         let _ = kmsg(&format!("install: super lists no logical partitions: {e:#}"));
@@ -965,7 +965,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Ok(other) => bail!("a script waiting to be agreed to was told {other:?}"),
         }
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::booted_slot()?;
     extract_script()?;
     shell_at_sbin()?;
     let kept = hold(ctx, slot)?;

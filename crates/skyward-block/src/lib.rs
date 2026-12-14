@@ -39,15 +39,49 @@ pub fn slot_suffix() -> Result<Option<String>> {
     boot_param("androidboot.slot_suffix")
 }
 
-fn find_kv(haystack: &str, key: &str) -> Option<String> {
-    // Kernel cmdline form: whitespace-separated `key=value` tokens.
-    for tok in haystack.split_whitespace() {
-        if let Some(val) = tok.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-            let val = val.trim_matches('"').trim_end_matches(',');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
+/// The partition super's metadata is on. A phone that came out with super
+/// has a partition of that name; one that got dynamic partitions later
+/// keeps them in the partitions it had, and its bootloader names the one
+/// holding the metadata, as `androidboot.super_partition=system` on the
+/// Redmi Note 6 Pro, of the booted slot where it has slots.
+pub fn super_partition() -> Result<PathBuf> {
+    let Some(name) = boot_param("androidboot.super_partition")? else { return Ok(Path::new(BY_NAME).join("super")) };
+    let suffix = slot_suffix()?.unwrap_or_default();
+    Ok(Path::new(BY_NAME).join(format!("{name}{suffix}")))
+}
+
+/// The recovery's own tables of the phone's filesystems, which the recovery
+/// reads before any of the phone's partitions is mounted.
+const RECOVERY_FSTABS: [&str; 2] = ["/system/etc/recovery.fstab", "/etc/recovery.fstab"];
+
+/// The partition /metadata is on: the one the recovery's own table names,
+/// as the Redmi Note 6 Pro keeps it on logdump, or the one named metadata.
+pub fn metadata_partition() -> PathBuf {
+    let by_name = Path::new(BY_NAME).join("metadata");
+    if by_name.exists() {
+        return by_name;
+    }
+    for file in RECOVERY_FSTABS {
+        let Ok(text) = fs::read_to_string(file) else { continue };
+        if let Some(device) = fstab::entries(&text).iter().filter(|e| e.mount_point == "/metadata").find_map(|e| fstab::device(e).ok()) {
+            return PathBuf::from(device);
         }
+    }
+    by_name
+}
+
+fn find_kv(haystack: &str, key: &str) -> Option<String> {
+    // Kernel cmdline form: whitespace-separated `key=value` tokens. The
+    // bootloader appends what it says after the image's own command line,
+    // so the last of a key's values is the one that holds: the Redmi Note 6
+    // Pro's image says `androidboot.verifiedbootstate=green` whatever the
+    // bootloader, unlocked, says after it.
+    let mut said = haystack.split_whitespace().filter_map(|tok| {
+        let val = tok.strip_prefix(key)?.strip_prefix('=')?.trim_matches('"').trim_end_matches(',');
+        (!val.is_empty()).then(|| val.to_string())
+    });
+    if let Some(val) = said.next_back() {
+        return Some(val);
     }
     // bootconfig form: one `key = "value"` per line.
     for line in haystack.lines() {
@@ -191,6 +225,12 @@ mod tests {
     fn parses_slot_from_cmdline() {
         let line = "console=ttyMSM0 androidboot.slot_suffix=_b androidboot.hardware=qcom";
         assert_eq!(find_kv(line, "androidboot.slot_suffix").as_deref(), Some("_b"));
+    }
+
+    #[test]
+    fn the_bootloader_s_word_after_the_image_s_holds() {
+        let line = "cgroup_disable=pressure androidboot.verifiedbootstate=green androidboot.keymaster=1 androidboot.verifiedbootstate=orange";
+        assert_eq!(find_kv(line, "androidboot.verifiedbootstate").as_deref(), Some("orange"));
     }
 
     #[test]

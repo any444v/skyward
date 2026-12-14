@@ -36,11 +36,18 @@ impl Kept {
     /// slot does not hold Skyward, as when it was started without being
     /// flashed.
     pub fn hold(dir: &Path, current: Slot) -> Result<Option<Kept>> {
+        // A phone without slots has one recovery partition, which may hold
+        // another system's kernel, as the Redmi Note 6 Pro's holds
+        // postmarketOS's; Skyward is started there from a computer, and
+        // none is kept.
+        if current == Slot::Only {
+            return Ok(None);
+        }
         let (a, image_a) = read(&image::device(dir, PARTITION, Slot::A))?;
         let (b, image_b) = read(&image::device(dir, PARTITION, Slot::B))?;
         let (held, image) = match current {
             Slot::A => (a, image_a),
-            Slot::B => (b, image_b),
+            Slot::B | Slot::Only => (b, image_b),
         };
         Ok(held.skyward.then(|| Kept { dir: dir.to_path_buf(), image, own: held.digest, before: [a, b] }))
     }

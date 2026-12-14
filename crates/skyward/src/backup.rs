@@ -39,6 +39,13 @@ const ENTRY_BYTES: u64 = 2048;
 /// the order a backup takes them: those the phone has.
 const BOOT: [&str; 8] = ["boot", "init_boot", "vendor_boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor", "recovery"];
 
+/// The partitions of the phone that belong to another system, as its
+/// configuration names them.
+fn foreign() -> Result<skyward_config::Partitions> {
+    let config = Path::new("/").join(skyward_config::ramdisk::CONFIG);
+    Ok(skyward_config::DeviceConfig::load(&config)?.partitions)
+}
+
 /// The order a restore writes the parts in: what starts the phone and what
 /// it starts, then the baseband's, then the files of the data partition
 /// and of internal storage, which take longest. The data partition's go
@@ -398,7 +405,7 @@ pub fn unread(manifest: &Manifest) -> Vec<Unread> {
 /// Make the backup: gives its folder, and what of the phone's files did
 /// not read and so is not in it.
 fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(PathBuf, Vec<Unread>)> {
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::booted_slot()?;
     let [boot, system, data, media, efs] = t.parts;
     if system {
         no_update()?;
@@ -413,7 +420,8 @@ fn backup(t: BackupTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<(P
         // The boot partitions are backed up as the installed system's,
         // whose boot set goes back into them first.
         skyward_systems::install::ensure_installed()?;
-        for name in BOOT {
+        let foreign = foreign()?;
+        for name in BOOT.into_iter().filter(|name| !foreign.is_foreign(name)) {
             let device = partition(&format!("{name}{}", slot.suffix()));
             if device.exists() {
                 let size = skyward_block::size_bytes(&device)?;
@@ -580,7 +588,7 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
     if let Some(low) = skyward_install::low_charge_now()? {
         return Err(Refusal::LowCharge(low).into());
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    let slot = skyward_vab::booted_slot()?;
     let mut items: Vec<&Item> = manifest.items.iter().filter(|i| t.parts[index(i.part)]).collect();
     ensure!(!items.is_empty(), "nothing chosen to restore is in the backup");
     items.sort_by_key(|i| RESTORE_ORDER.iter().position(|&p| p == i.part));
@@ -590,9 +598,11 @@ fn restore(t: RestoreTask, tell: &dyn Fn(Event), cancel: &AtomicBool) -> Result<
         no_update()?;
     }
     let sizes = if system { skyward_vab::slot_sizes(slot)? } else { Vec::new() };
+    let foreign = foreign()?;
     for item in &items {
         match item.part {
             Part::Boot | Part::Efs => {
+                ensure!(!foreign.is_foreign(&item.name), "{} belongs to another system on the phone, and is not written", item.name);
                 let device = target(item, slot);
                 ensure!(device.exists(), "the phone has no partition {}", device.display());
                 let size = skyward_block::size_bytes(&device)?;

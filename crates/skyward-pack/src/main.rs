@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod avb;
 mod described;
 
-use skyward_bootimg::{BootImage, Ramdisk};
+use skyward_bootimg::{BootImage, LegacyImage, Ramdisk};
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -110,32 +110,47 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::List { image } => list(&image),
         Cmd::Cat { image, path } => {
-            let rd = Ramdisk::decode(&BootImage::read(&image)?.ramdisk)?;
+            let (rd, _) = Ramdisk::decode_any(Image::read(&image)?.ramdisk())?;
             let e = rd.find(&path).with_context(|| format!("{path} is not in the ramdisk"))?;
             std::io::stdout().write_all(&e.data)?;
             Ok(())
         }
         Cmd::Repack { image, out } => {
-            let mut img = BootImage::read(&image)?;
-            img.ramdisk = Ramdisk::decode(&img.ramdisk)?.encode()?;
+            let mut img = Image::read(&image)?;
+            let (rd, compression) = Ramdisk::decode_any(img.ramdisk())?;
+            img.set_ramdisk(rd.encode_as(compression)?);
             write(&out, &img, &img.to_bytes()?)
         }
         Cmd::Boot { kernel, ramdisk, out } => {
             let mut img = BootImage::read(&ramdisk)?;
             img.kernel = BootImage::read(&kernel)?.kernel;
+            let img = Image::Current(img);
             write(&out, &img, &img.to_bytes()?)
         }
         Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
-            let size = partition_size(&stock)?;
-            let mut img = BootImage::read(&stock)?;
-            let mut rd = Ramdisk::decode(&img.ramdisk)?;
+            let mut img = Image::read(&stock)?;
+            // A phone whose recovery partition is verified ends its image in
+            // an AVB footer, which the image built on it ends in again; one
+            // whose bootloader verifies nothing, as on older phones with
+            // AVB turned off, takes the image as it is.
+            let size = match &img {
+                Image::Current(_) => Some(partition_size(&stock)?),
+                Image::Legacy(_) => avb_footed(&stock)?.then(|| partition_size(&stock)).transpose()?,
+            };
+            let (mut rd, compression) = Ramdisk::decode_any(img.ramdisk())?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
             if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
+            let device = skyward_config::DeviceConfig::load(&config)?.device;
+            if !device.kernel_args.is_empty() {
+                match &mut img {
+                    Image::Legacy(legacy) => legacy.append_cmdline(&device.kernel_args)?,
+                    Image::Current(_) => anyhow::bail!("{} adds to the kernel's command line, which a recovery image of header version 3 or later does not carry", config.display()),
+                }
+            }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -155,6 +170,21 @@ fn main() -> Result<()> {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            // Some device trees bind adb alone to the port as soon as adbd is
+            // ready, whatever the port was asked for; that takes the port
+            // before file transfer's rules can put both functions on it.
+            let vendor: Vec<String> = rd
+                .entries
+                .iter()
+                .filter(|e| !e.name.contains('/') && e.name.starts_with("init.recovery.") && e.name.ends_with(".rc"))
+                .map(|e| e.name.clone())
+                .collect();
+            for name in vendor {
+                let rc = String::from_utf8_lossy(&rd.find(&name).expect("listed just now").data).into_owned();
+                if let Some(fenced) = fence_adb_binding(&rc) {
+                    rd.replace(&name, fenced.into_bytes())?;
+                }
+            }
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -168,8 +198,9 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
+            img.set_ramdisk(rd.encode_as(compression)?);
             let bytes = img.to_bytes()?;
+            let Some(size) = size else { return write(&out, &img, &bytes) };
             // The bootloader holds the rollback index of each partition
             // against the one stored on the phone: the stock recovery set
             // the bar the built recovery has to keep up with, as an index
@@ -227,6 +258,71 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
 
 /// The size of the partition `stock` fills: all of it, as the phone and a
 /// full update package hold it, which its AVB footer ends.
+/// A boot image of either layout: version 3 or 4, of the phones Skyward
+/// was first made for, or version 0 to 2, of older ones.
+enum Image {
+    Current(BootImage),
+    Legacy(LegacyImage),
+}
+
+impl Image {
+    fn read(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        match LegacyImage::parse(&bytes) {
+            Ok(legacy) => Ok(Image::Legacy(legacy)),
+            Err(_) => Ok(Image::Current(BootImage::parse(&bytes).with_context(|| format!("read {}", path.display()))?)),
+        }
+    }
+
+    fn kernel(&self) -> &[u8] {
+        match self {
+            Image::Current(i) => &i.kernel,
+            Image::Legacy(i) => &i.kernel,
+        }
+    }
+
+    fn ramdisk(&self) -> &[u8] {
+        match self {
+            Image::Current(i) => &i.ramdisk,
+            Image::Legacy(i) => &i.ramdisk,
+        }
+    }
+
+    fn set_ramdisk(&mut self, ramdisk: Vec<u8>) {
+        match self {
+            Image::Current(i) => i.ramdisk = ramdisk,
+            Image::Legacy(i) => i.ramdisk = ramdisk,
+        }
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Image::Current(i) => i.to_bytes(),
+            Image::Legacy(i) => i.to_bytes(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Image::Current(i) => format!("header v{}  {:?}", i.header.header_version(), i.header.osversionpatch),
+            Image::Legacy(i) => format!("header v{}  {:?}", i.header.header_version(), i.header.osversionpatch),
+        }
+    }
+}
+
+/// Whether the file ends in an AVB footer.
+fn avb_footed(stock: &Path) -> Result<bool> {
+    let mut file = File::open(stock).with_context(|| format!("open {}", stock.display()))?;
+    let size = file.metadata().with_context(|| format!("stat {}", stock.display()))?.len();
+    if size < 64 {
+        return Ok(false);
+    }
+    let mut magic = [0u8; 4];
+    file.seek(SeekFrom::Start(size - 64)).with_context(|| format!("seek in {}", stock.display()))?;
+    file.read_exact(&mut magic).with_context(|| format!("read {}", stock.display()))?;
+    Ok(&magic == b"AVBf")
+}
+
 fn partition_size(stock: &Path) -> Result<usize> {
     let mut file = File::open(stock).with_context(|| format!("open {}", stock.display()))?;
     let size = file.metadata().with_context(|| format!("stat {}", stock.display()))?.len();
@@ -261,6 +357,27 @@ const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 /// alone, which a stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
 
+/// The trigger a device tree binds adb with once adbd is ready.
+const ADB_READY: &str = "on property:sys.usb.ffs.ready=1";
+
+/// `rc` with each rule that binds the port on adbd being ready alone kept
+/// to a port asked for adb alone, or None when it has no such rule.
+fn fence_adb_binding(rc: &str) -> Option<String> {
+    let mut fenced = false;
+    let lines: Vec<String> = rc
+        .lines()
+        .map(|line| {
+            if line.trim_end() == ADB_READY {
+                fenced = true;
+                format!("{ADB_READY} && property:sys.usb.config=adb")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    fenced.then(|| lines.join("\n") + if rc.ends_with('\n') { "\n" } else { "" })
+}
+
 /// A property file without the lines that set any of `names`.
 fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
     let mut out = Vec::with_capacity(props.len());
@@ -274,32 +391,26 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
 }
 
 /// Write `bytes`, the image `img` makes, to `out`.
-fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
+fn write(out: &Path, img: &Image, bytes: &[u8]) -> Result<()> {
     std::fs::write(out, bytes).with_context(|| format!("write {}", out.display()))?;
     println!(
         "wrote {} ({} bytes kernel, {} bytes ramdisk, {} bytes in all)",
         out.display(),
-        img.kernel.len(),
-        img.ramdisk.len(),
+        img.kernel().len(),
+        img.ramdisk().len(),
         bytes.len()
     );
     Ok(())
 }
 
 fn list(image: &Path) -> Result<()> {
-    let img = BootImage::read(image)?;
-    let h = &img.header;
-    println!(
-        "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
-        img.kernel.len(),
-        img.ramdisk.len(),
-        h.osversionpatch
-    );
-    if img.ramdisk.is_empty() {
+    let img = Image::read(image)?;
+    println!("{}  kernel {} bytes  ramdisk {} bytes", img.describe(), img.kernel().len(), img.ramdisk().len());
+    if img.ramdisk().is_empty() {
         return Ok(());
     }
-    let rd = Ramdisk::decode(&img.ramdisk)?;
+    let (rd, compression) = Ramdisk::decode_any(img.ramdisk())?;
+    println!("ramdisk compressed as {compression:?}");
     for e in &rd.entries {
         println!("{:06o} {:>5}:{:<5} {:>10}  {}", e.mode, e.uid, e.gid, e.data.len(), e.name);
     }
@@ -310,6 +421,16 @@ fn list(image: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vendor_rule_binds_adb_alone_only_for_adb_alone() {
+        let rc = "on init\n    setprop a 1\n\non property:sys.usb.ffs.ready=1\n    write /config/usb_gadget/g1/UDC x\n";
+        let fenced = fence_adb_binding(rc).expect("the rule is there");
+        assert!(fenced.contains("on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb\n    write"));
+        assert!(fenced.starts_with("on init\n") && fenced.ends_with("UDC x\n"), "the rest is kept");
+        assert_eq!(fence_adb_binding("on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb\n"), None, "a fenced rule is left");
+        assert_eq!(fence_adb_binding("on init\n"), None);
+    }
 
     #[test]
     fn the_lines_that_set_a_name_are_the_only_ones_left_out() {

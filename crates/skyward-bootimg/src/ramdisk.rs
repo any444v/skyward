@@ -54,8 +54,32 @@ impl Ramdisk {
     pub fn decode(compressed: &[u8]) -> Result<Self> {
         let mut cpio = Vec::new();
         lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
+        Self::parse(&cpio)
+    }
+
+    /// Unpack a newc archive compressed either way a boot image's ramdisk
+    /// may be, told by its magic number, and say which it was: the boot
+    /// images of older phones, whose kernels unpack no LZ4, carry gzip.
+    pub fn decode_any(compressed: &[u8]) -> Result<(Self, Compression)> {
+        if compressed.starts_with(&GZIP_MAGIC) {
+            let cpio = tool("gzip", &["-d", "-c"], compressed).context("gzip decode")?;
+            return Ok((Self::parse(&cpio)?, Compression::Gzip));
+        }
+        Ok((Self::decode(compressed)?, Compression::Lz4Legacy))
+    }
+
+    /// Pack as a newc archive compressed as `compression` says.
+    pub fn encode_as(&self, compression: Compression) -> Result<Vec<u8>> {
+        match compression {
+            Compression::Lz4Legacy => self.encode(),
+            Compression::Gzip => tool("gzip", &["-9", "-n", "-c"], &self.archive()?),
+        }
+    }
+
+    /// The entries of an uncompressed newc archive.
+    fn parse(cpio: &[u8]) -> Result<Self> {
         let mut entries = Vec::new();
-        let mut rest = Cursor::new(cpio.as_slice());
+        let mut rest = Cursor::new(cpio);
         loop {
             let mut r = NewcReader::new(rest).context("cpio entry")?;
             if r.entry().is_trailer() {
@@ -275,20 +299,37 @@ pub fn lz4_legacy(input: &[u8]) -> Vec<u8> {
     out
 }
 
+/// How a ramdisk is compressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    /// LZ4 in its legacy framing, as AOSP packs ramdisks now.
+    Lz4Legacy,
+    /// gzip, as older boot images carry it.
+    Gzip,
+}
+
+/// gzip's magic number.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
 fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = Command::new("lz4")
-        .args(["-l", "-12", "--favor-decSpeed", "-c"])
+    tool("lz4", &["-l", "-12", "--favor-decSpeed", "-c"], input)
+}
+
+/// What `program` run with `args` writes, given `input`.
+fn tool(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .context("run lz4 (install it, e.g. `brew install lz4`)")?;
+        .with_context(|| format!("run {program} (install it, e.g. `brew install {program}`)"))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let input = input.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let out = child.wait_with_output().context("lz4")?;
-    writer.join().expect("lz4 writer thread").context("feed lz4")?;
+    let out = child.wait_with_output().with_context(|| program.to_string())?;
+    writer.join().expect("writer thread").with_context(|| format!("feed {program}"))?;
     if !out.status.success() {
-        bail!("lz4 exited with {}", out.status);
+        bail!("{program} exited with {}", out.status);
     }
     Ok(out.stdout)
 }

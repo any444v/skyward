@@ -177,6 +177,12 @@ pub struct State {
     /// of the drive.
     pub usb_drive: Option<UsbDrive>,
     pub drive: Folder,
+    /// Whether the phone has a slot for an SD card, the SD card in it as
+    /// the runtime last found it, and the folder of it a file to install
+    /// is chosen in.
+    pub sd_slot: bool,
+    pub sd_card: Option<UsbDrive>,
+    pub sd: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
     pub fastboot: Fastboot,
@@ -336,6 +342,9 @@ impl Default for State {
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
+            sd_slot: false,
+            sd_card: None,
+            sd: Folder::new(""),
             file: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
@@ -467,6 +476,7 @@ impl State {
             Screen::Files => &self.files,
             Screen::Choose(Place::Storage) => &self.storage,
             Screen::Choose(Place::UsbDrive) => &self.drive,
+            Screen::Choose(Place::SdCard) => &self.sd,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
@@ -476,16 +486,27 @@ impl State {
             Screen::Files => &mut self.files,
             Screen::Choose(Place::Storage) => &mut self.storage,
             Screen::Choose(Place::UsbDrive) => &mut self.drive,
+            Screen::Choose(Place::SdCard) => &mut self.sd,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
 
     /// Whether the files of `place` can be read: internal storage once it
-    /// is open, a USB drive once the runtime shows it.
+    /// is open, a USB drive or an SD card once the runtime shows it.
     pub fn place_open(&self, place: Place) -> bool {
         match place {
             Place::Storage => self.data.storage_open(),
-            Place::UsbDrive => self.usb_drive == Some(UsbDrive::Shown),
+            Place::UsbDrive | Place::SdCard => *self.drive(place) == Some(UsbDrive::Shown),
+        }
+    }
+
+    /// The USB drive or the SD card, as the runtime last found it, of a
+    /// place that is one; none for internal storage.
+    pub fn drive(&self, place: Place) -> &Option<UsbDrive> {
+        match place {
+            Place::UsbDrive => &self.usb_drive,
+            Place::SdCard => &self.sd_card,
+            Place::Storage => &None,
         }
     }
 

@@ -6,10 +6,17 @@ use super::*;
 /// Where the USB drive plugged in is shown.
 pub const USB_DRIVE: &str = "/mnt/usb";
 
+/// Where the SD card in the phone's slot is shown.
+pub const SD_CARD: &str = "/mnt/sd";
+
 /// What a USB drive plugged in that cannot be read is said to be, and what
 /// is asked for while none is plugged in.
 pub const USB_DRIVE_UNREADABLE: Text = texts::usb_drive::UNREADABLE;
 pub const USB_DRIVE_WANTED: Text = texts::usb_drive::WANTED;
+
+/// The same of an SD card.
+pub const SD_CARD_UNREADABLE: Text = texts::sd_card::UNREADABLE;
+pub const SD_CARD_WANTED: Text = texts::sd_card::WANTED;
 
 /// Where a file to install is chosen from, and where backups go and are
 /// found.
@@ -20,9 +27,12 @@ pub enum Place {
     /// A USB drive plugged into the port, which the runtime shows read
     /// only.
     UsbDrive,
+    /// An SD card in the phone's slot, shown as a USB drive is.
+    SdCard,
 }
 
-/// The USB drive plugged in, as the runtime found it.
+/// The USB drive plugged in, or the SD card in the slot, as the runtime
+/// found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsbDrive {
     /// Shown, for a file on it to be chosen.
@@ -429,18 +439,35 @@ impl App {
     }
 
     /// The runtime found the USB drive plugged in, shown or not, or found
+    /// none.
+    pub fn set_usb_drive(&mut self, drive: Option<UsbDrive>) -> Vec<Effect> {
+        self.set_drive(Place::UsbDrive, drive)
+    }
+
+    /// The runtime found the SD card in the slot, shown or not, or found
+    /// none.
+    pub fn set_sd_card(&mut self, card: Option<UsbDrive>) -> Vec<Effect> {
+        self.set_drive(Place::SdCard, card)
+    }
+
+    /// The runtime found the drive of `place` in, shown or not, or found
     /// none. Another drive, or none, starts its folders over from the top,
     /// and one shown while its page is up is read at once. The backups
     /// listed are looked for again, and a backup on a drive gone leaves its
     /// page.
-    pub fn set_usb_drive(&mut self, drive: Option<UsbDrive>) -> Vec<Effect> {
-        if drive == self.state.usb_drive {
+    pub fn set_drive(&mut self, place: Place, drive: Option<UsbDrive>) -> Vec<Effect> {
+        let (now, folder) = match place {
+            Place::UsbDrive => (&mut self.state.usb_drive, &mut self.state.drive),
+            Place::SdCard => (&mut self.state.sd_card, &mut self.state.sd),
+            Place::Storage => unreachable!("internal storage is no drive"),
+        };
+        if drive == *now {
             return Vec::new();
         }
-        self.state.usb_drive = drive;
-        self.state.drive = Folder::new("");
+        *now = drive;
+        *folder = Folder::new("");
         self.refresh();
-        let gone = !self.state.place_open(Place::UsbDrive) && self.state.restore.as_ref().is_some_and(|(e, _)| e.place == Place::UsbDrive);
+        let gone = !self.state.place_open(place) && self.state.restore.as_ref().is_some_and(|(e, _)| e.place == place);
         match self.screen() {
             Screen::RestoreBackup | Screen::BackupName if gone => {
                 self.state.restore = None;
@@ -457,7 +484,7 @@ impl App {
             Screen::Restore => return vec![self.find_backups()],
             _ => {}
         }
-        let page = Screen::Choose(Place::UsbDrive);
+        let page = Screen::Choose(place);
         if self.screen() != page {
             return Vec::new();
         }
@@ -620,6 +647,31 @@ mod tests {
     }
 
     #[test]
+    fn an_sd_card_is_a_place_of_its_own_on_a_phone_with_a_slot() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Install, &f, &i);
+        let page = Screen::Choose(Place::SdCard);
+        let offered = |app: &mut App, action: Action| app.frame(&f, &i).hits.iter().any(|h| h.action == action);
+        assert!(!offered(&mut app, Action::Open(page)), "a phone without a slot has no card to install from");
+        app.state.sd_slot = true;
+        app.refresh();
+        assert!(offered(&mut app, Action::Open(page)));
+        assert!(offered(&mut app, Action::Sideload), "the computer is still offered after it");
+        assert!(tap(&mut app, &f, &i, Action::Open(page)).is_empty(), "with no card, nothing to read");
+        assert!(app.frame(&f, &i).rows.is_none(), "the page waits for one");
+        assert!(app.set_usb_drive(Some(UsbDrive::Shown)).is_empty(), "a USB drive is not the card");
+        assert_eq!(app.set_sd_card(Some(UsbDrive::Shown)), vec![Effect::ReadPlace(Place::SdCard, String::new())], "read once shown");
+        app.set_place(Place::SdCard, String::new(), Ok(vec![entry("ota.zip", FileKind::File)]), LISTED);
+        assert_eq!(tap(&mut app, &f, &i, Action::ChooseEntry(0)), vec![Effect::InstallFile(Place::SdCard, "ota.zip".into())]);
+        assert_eq!(app.state.source, Source::File(Place::SdCard));
+        app.install(Event::Finished(Outcome::Refused(Refusal::Unknown)), 0);
+        tap_at(&mut app, &f, &i, Action::Back, 1000);
+        assert!(app.set_sd_card(None).is_empty());
+        assert_eq!((app.state.sd.path.as_str(), app.state.usb_drive.clone()), ("", Some(UsbDrive::Shown)), "the card taken out leaves the drive be");
+        assert!(app.frame(&f, &i).rows.is_none(), "the page waits for another");
+    }
+
+    #[test]
     fn a_file_waits_for_the_install_before_it_to_end() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Install, &f, &i);
@@ -723,7 +775,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = in_sdcard(&f, &i);
         assert_eq!(tap(&mut app, &f, &i, Action::OpenEntry(1)), vec![Effect::InstallPath("/sdcard/a.zip".into())]);
-        assert_eq!((app.screen(), app.state.source), (Screen::Installing, Source::Opened { drive: false }));
+        assert_eq!((app.screen(), app.state.source), (Screen::Installing, Source::Opened { place: Place::Storage }));
         assert_eq!(app.state.package_name.as_deref(), Some("a.zip"), "the page names the file");
         app.install(Event::Finished(Outcome::Refused(Refusal::Unknown)), 0);
         tap_at(&mut app, &f, &i, Action::Back, 1000);
@@ -731,7 +783,7 @@ mod tests {
         let drive = format!("{USB_DRIVE}/ROMs");
         app.set_files(drive.clone(), Ok(vec![entry("boot.img", FileKind::File)]), LISTED);
         assert_eq!(tap_at(&mut app, &f, &i, Action::OpenEntry(0), 2000), vec![Effect::InstallPath(format!("{drive}/boot.img"))]);
-        assert_eq!(app.state.source, Source::Opened { drive: true }, "the page warns about pulling the drive out");
+        assert_eq!(app.state.source, Source::Opened { place: Place::UsbDrive }, "the page warns about pulling the drive out");
     }
 
     #[test]

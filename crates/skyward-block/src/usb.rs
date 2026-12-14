@@ -1,6 +1,6 @@
-//! USB drives plugged into the phone's port: found among the kernel's
-//! disks by the USB bus they hang from, and shown read only for the files
-//! on them to be read.
+//! USB drives plugged into the phone's port, and SD cards in its slot:
+//! found among the kernel's disks by the bus they hang from, and shown read
+//! only for the files on them to be read.
 
 use crate::mount;
 use anyhow::{bail, Context, Result};
@@ -21,10 +21,13 @@ const DEV_BLOCK: &str = "/dev/block";
 const FILESYSTEMS: [(&str, &str); 5] =
     [("vfat", "utf8"), ("exfat", "iocharset=utf8"), ("ntfs3", "iocharset=utf8"), ("ext4", ""), ("f2fs", "")];
 
-/// A USB drive as the kernel lists it.
+/// Where the kernel lists the controllers of eMMC storage and SD cards.
+const SYS_MMC_HOST: &str = "/sys/class/mmc_host";
+
+/// A USB drive or an SD card as the kernel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drive {
-    /// The disk's name, such as `sdg`.
+    /// The disk's name, such as `sdg` or `mmcblk1`.
     pub disk: String,
     /// Its partitions by name, each with its size in bytes.
     pub parts: Vec<(String, u64)>,
@@ -57,11 +60,70 @@ pub fn drives() -> Result<Vec<Drive>> {
 }
 
 fn drives_in(listed: &Path) -> Result<Vec<Drive>> {
+    disks_in(listed, on_usb)
+}
+
+/// The SD cards in the phone's slot that hold anything, by the names of
+/// their disks. A card taken out while it is looked at is left out.
+pub fn sd_cards() -> Result<Vec<Drive>> {
+    sd_cards_in(Path::new(SYS_BLOCK))
+}
+
+fn sd_cards_in(listed: &Path) -> Result<Vec<Drive>> {
+    disks_in(listed, is_sd_card)
+}
+
+/// Whether the phone has a slot for an SD card: a controller of the kind
+/// that drives eMMC storage and SD cards that does not drive the phone's
+/// own eMMC storage. A slot with no card in it holds no card at all.
+pub fn sd_slot() -> Result<bool> {
+    sd_slot_in(Path::new(SYS_MMC_HOST))
+}
+
+fn sd_slot_in(hosts: &Path) -> Result<bool> {
+    let Some(listed) = present(fs::read_dir(hosts)).with_context(|| format!("read {}", hosts.display()))? else { return Ok(false) };
+    for host in listed {
+        let host = host.with_context(|| format!("read {}", hosts.display()))?.path();
+        let Some(cards) = present(fs::read_dir(&host)).with_context(|| format!("read {}", host.display()))? else { continue };
+        let mut emmc = false;
+        for card in cards {
+            let card = card.with_context(|| format!("read {}", host.display()))?.path();
+            emmc |= card_type(&card)?.as_deref() == Some("MMC");
+        }
+        if !emmc {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The kind of card the kernel found at `card`, such as `MMC` for eMMC
+/// storage or `SD`; none for what is not a card.
+fn card_type(card: &Path) -> Result<Option<String>> {
+    let path = card.join("type");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let Some(text) = present(fs::read_to_string(&path)).with_context(|| format!("read {}", path.display()))? else { return Ok(None) };
+    Ok(Some(text.trim().to_string()))
+}
+
+/// Whether a disk's device is an SD card: the kernel's card under it says
+/// so, where the phone's own eMMC storage says `MMC`, and its boot and
+/// RPMB areas, listed as disks of their own, are not cards.
+fn is_sd_card(device: &Path) -> bool {
+    let Some(card) = device.parent().and_then(Path::parent) else { return false };
+    device.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("mmcblk")) && matches!(card_type(card), Ok(Some(t)) if t == "SD")
+}
+
+/// The disks listed in `listed` whose devices `keep` keeps, that hold
+/// anything, with their partitions.
+fn disks_in(listed: &Path, keep: fn(&Path) -> bool) -> Result<Vec<Drive>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(listed).with_context(|| format!("read {}", listed.display()))? {
         let link = entry.with_context(|| format!("read {}", listed.display()))?.path();
         let Some(device) = present(fs::canonicalize(&link)).with_context(|| format!("follow {}", link.display()))? else { continue };
-        if !on_usb(&device) {
+        if !keep(&device) {
             continue;
         }
         // A card reader with no card in it is a disk of no size.
@@ -121,7 +183,7 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
     }
 }
 
-/// Show `drive` read only at `at`: the first of its partitions, or its
+/// Show `drive`, a USB drive or an SD card, read only at `at`: the first of its partitions, or its
 /// disk, that holds a filesystem the kernel reads. Gives the partition and
 /// the filesystem shown.
 pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
@@ -173,6 +235,30 @@ mod tests {
         let found = drives_in(&root.join("block")).unwrap();
         let sdg = Drive { disk: "sdg".into(), parts: vec![("sdg1".into(), 409_600 * 512), ("sdg2".into(), 60_000_000 * 512)] };
         assert_eq!(found, [sdg], "the phone's storage, a loop device and an empty card reader are left out");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_sd_cards_are_cards_and_a_slot_is_a_host_without_emmc() {
+        let root = std::env::temp_dir().join(format!("skyward-sd-{}", std::process::id()));
+        let emmc = "platform/soc/c0c4000.sdhci/mmc_host/mmc0/mmc0:0001";
+        disk(&root, &format!("{emmc}/block/mmcblk0"), 122_142_720, &[("mmcblk0p1", 2_048)]);
+        disk(&root, &format!("{emmc}/block/mmcblk0/mmcblk0boot0"), 8_192, &[]);
+        fs::write(root.join("devices").join(emmc).join("type"), "MMC\n").unwrap();
+        let sd = "platform/soc/c084000.sdhci/mmc_host/mmc1/mmc1:aaaa";
+        disk(&root, &format!("{sd}/block/mmcblk1"), 124_735_488, &[("mmcblk1p1", 124_727_296)]);
+        fs::write(root.join("devices").join(sd).join("type"), "SD\n").unwrap();
+        let found = sd_cards_in(&root.join("block")).unwrap();
+        assert_eq!(found, [Drive { disk: "mmcblk1".into(), parts: vec![("mmcblk1p1".into(), 124_727_296 * 512)] }], "the phone's eMMC and its boot area are left out");
+        assert!(drives_in(&root.join("block")).unwrap().is_empty(), "an SD card is no USB drive");
+        let hosts = root.join("mmc_host");
+        fs::create_dir_all(&hosts).unwrap();
+        symlink(root.join("devices/platform/soc/c0c4000.sdhci/mmc_host/mmc0"), hosts.join("mmc0")).unwrap();
+        assert!(!sd_slot_in(&hosts).unwrap(), "the eMMC's controller is no slot");
+        fs::create_dir_all(root.join("devices/platform/soc/c084000.sdhci/mmc_host/mmc2")).unwrap();
+        symlink(root.join("devices/platform/soc/c084000.sdhci/mmc_host/mmc2"), hosts.join("mmc2")).unwrap();
+        assert!(sd_slot_in(&hosts).unwrap(), "an empty slot is a slot");
+        assert!(!sd_slot_in(&root.join("none")).unwrap());
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -1485,6 +1485,8 @@ pub struct App {
     /// When a screenshot asked for from the shade is taken, once it has
     /// gone.
     shot_due: Option<u64>,
+    /// The charge limit the control centre's switch turns on again.
+    charge_stop_kept: u8,
     /// A hardware test over the whole screen, while it runs.
     hw: Option<hwtest::HwRun>,
     /// While a text field's cursor is up: the page, how many edits had
@@ -1600,6 +1602,7 @@ impl App {
             report_seq: 0,
             dismissed: Vec::new(),
             shot_due: None,
+            charge_stop_kept: 80,
             hw: None,
             blink: None,
             edits: 0,

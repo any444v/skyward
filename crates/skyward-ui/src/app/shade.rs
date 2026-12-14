@@ -47,8 +47,8 @@ pub enum ShadeAct {
     Do(Action),
     /// Open a page: the shade goes, and the page opens under it.
     Go(Action),
-    /// Close the shade and open Settings at the row of this switch.
-    Setting(Switch),
+    /// Close the shade and open Settings at the row of this control.
+    Setting(Action),
     /// Open the file manager at the top of a place.
     Files(Place),
     /// Turn wireless adb on or off, and adb with it where it is off.
@@ -57,6 +57,13 @@ pub enum ShadeAct {
     Screenshot,
     /// A slider standing up: a finger on it drags its level.
     Slider(Slider),
+    /// Bring up a slider of its own over the control centre, as a switch
+    /// held down does on HyperOS.
+    Popup(Slider),
+    /// Put that slider away.
+    ClosePopup,
+    /// Turn the charge limit off, or on again at the level it had.
+    ChargeLimit,
     /// A notification's card, to be tapped or swiped away.
     Card(NoticeId),
     ClearAll,
@@ -98,6 +105,20 @@ struct Control {
     act: ShadeAct,
     /// Where a big tile's right part opens its page.
     more: Option<ShadeAct>,
+    /// What holding it down does.
+    hold: Option<ShadeAct>,
+}
+
+/// A slider brought up over the control centre on its own.
+#[derive(Clone, Debug, PartialEq)]
+struct Popup {
+    which: Slider,
+    mark: Mark,
+    title: String,
+    value: String,
+    level: f32,
+    /// The switch under it: whether it is on, and what tapping it does.
+    switch: Option<(bool, ShadeAct)>,
 }
 
 /// Everything the shade shows: drawn anew only where this changes.
@@ -116,6 +137,7 @@ struct Model {
     swiped: Option<(NoticeId, i32)>,
     /// The control under a finger, drawn pressed.
     pressed: Option<ShadeAct>,
+    popup: Option<Popup>,
 }
 
 /// What the shade's finger does.
@@ -124,8 +146,12 @@ enum Grip {
     /// Dragging the shade down or up: where the finger was when the shade
     /// stood at `level0`.
     Pull { y0: f32, level0: f32 },
-    /// Down on the open shade, not yet moved far enough to tell.
-    Press { x0: f32, y0: f32, act: Option<ShadeAct> },
+    /// Down on the open shade since `at`, not yet moved far enough to
+    /// tell.
+    Press { x0: f32, y0: f32, act: Option<ShadeAct>, at: u64 },
+    /// Held down long enough that what holding does was done: the finger
+    /// does nothing more until it is lifted.
+    Held,
     /// Moved across: a card taken sideways, or the shade turned over to
     /// its other side.
     Swipe { x0: f32, card: Option<NoticeId> },
@@ -158,6 +184,8 @@ pub(super) struct Shade {
     swiped: Option<(NoticeId, i32)>,
     /// How far across a swipe that took no card has gone.
     turn: f32,
+    /// The slider brought up on its own, where one is.
+    popup: Option<Slider>,
 }
 
 impl Shade {
@@ -211,6 +239,11 @@ impl App {
     /// Whether the shade moves on its own, or shows a clock that ticks.
     pub(super) fn shade_deadline(&self, now: u64) -> Option<u64> {
         let s = self.shade.as_ref()?;
+        if let Some((_, Grip::Press { act: Some(act), at, .. })) = s.finger
+            && self.hold_of(act).is_some()
+        {
+            return Some(now.max(at + LONG_PRESS_MS).min(now + 250));
+        }
         Some(if s.moving(now) { now } else { now + 250 })
     }
 
@@ -218,6 +251,18 @@ impl App {
     /// a screenshot asked for from it once it has gone.
     pub(super) fn tick_shade(&mut self, now: u64) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // A control held down long enough does what holding it does.
+        if let Some(s) = &mut self.shade
+            && let Some((finger, Grip::Press { act: Some(act), at, .. })) = s.finger
+            && now >= at + LONG_PRESS_MS
+        {
+            let held = self.hold_of(act);
+            if let Some(hold) = held {
+                let s = self.shade.as_mut().expect("the shade is down");
+                s.finger = Some((finger, Grip::Held));
+                fx.extend(self.shade_act(hold, now));
+            }
+        }
         if let Some(s) = &self.shade {
             if s.moving(now) {
                 self.dirty = true;
@@ -270,6 +315,12 @@ impl App {
 
     /// Back, with the shade down, puts it away.
     pub(super) fn shade_back(&mut self, now: u64) -> bool {
+        if let Some(s) = &mut self.shade
+            && s.popup.take().is_some()
+        {
+            self.dirty = true;
+            return true;
+        }
         if self.shade.as_ref().is_some_and(|s| s.to > 0.0) {
             self.close_shade(now);
             return true;
@@ -303,6 +354,7 @@ impl App {
                 art: None,
                 swiped: None,
                 turn: 0.0,
+                popup: None,
             });
             self.drag = Drag::Idle;
             self.close_menu();
@@ -333,7 +385,7 @@ impl App {
                         let level0 = self.level(which);
                         Grip::Slide { which, y0: y, level0, span: rect.map_or(span, |r| r.h) }
                     }
-                    _ => Grip::Press { x0: x, y0: y, act },
+                    _ => Grip::Press { x0: x, y0: y, act, at: now },
                 };
                 let s = self.shade.as_mut().expect("the shade is down");
                 s.finger = Some((finger, grip));
@@ -350,14 +402,15 @@ impl App {
                         s.held = Some((level0 + (y - y0) / span).clamp(0.0, 1.0));
                         self.dirty = true;
                     }
-                    Grip::Press { x0, y0, act } => {
+                    Grip::Held => {}
+                    Grip::Press { x0, y0, act, at } => {
                         let (dx, dy) = (x - x0, y - y0);
                         if dy.abs() > slop && dy.abs() > dx.abs() {
                             if dy < 0.0 {
                                 s.held = Some(1.0);
                                 s.finger = Some((finger, Grip::Pull { y0, level0: 1.0 }));
                             } else {
-                                s.finger = Some((finger, Grip::Press { x0, y0, act: None }));
+                                s.finger = Some((finger, Grip::Press { x0, y0, act: None, at }));
                             }
                             self.dirty = true;
                         } else if dx.abs() > slop {
@@ -378,6 +431,10 @@ impl App {
                     Grip::Swipe { x0, card: None } => s.turn = x - x0,
                     Grip::Slide { which, y0, level0, span } => {
                         self.put_level(which, level0 + (y0 - y) / span);
+                        // The flashlight's slider lights it, as on HyperOS.
+                        if which == Slider::Torch && self.state.torch == Some(false) {
+                            self.state.torch = Some(true);
+                        }
                         self.layer = None;
                         self.dirty = true;
                     }
@@ -404,8 +461,10 @@ impl App {
                         };
                         s.ease(if open { 1.0 } else { 0.0 }, now);
                     }
+                    Grip::Held => {}
                     Grip::Press { act: Some(act), .. } => fx.extend(self.shade_act(act, now)),
                     // A tap on nothing puts the shade away.
+                    Grip::Press { act: None, .. } if s.popup.is_some() => s.popup = None,
                     Grip::Press { act: None, .. } => self.close_shade(now),
                     Grip::Swipe { card, .. } => {
                         let dx = s.swiped.map_or(0, |(_, dx)| dx) as f32;
@@ -433,6 +492,9 @@ impl App {
     /// A finger lifted from a swipe across the shade that took no card:
     /// far enough, the shade turns over to its other side.
     pub(super) fn shade_turn(&mut self, dx: f32) {
+        if self.shade.as_ref().is_some_and(|s| s.popup.is_some()) {
+            return;
+        }
         let w = self.w as f32;
         if let Some(s) = &mut self.shade {
             let to = match (s.side, dx) {
@@ -475,14 +537,33 @@ impl App {
                 self.close_shade(now);
                 fx.extend(self.act(action, now));
             }
-            ShadeAct::Setting(switch) => {
+            ShadeAct::Setting(row) => {
                 self.close_shade(now);
                 fx.extend(self.act(Action::Open(Screen::Settings), now));
                 // The QR code under wireless debugging shows whole once the
                 // row after it, charging's, is in view.
-                let qr = switch == Switch::WirelessAdb && self.state.wlan_address().is_some() && self.state.can_stop_charging;
-                let row = if qr { Action::Open(Screen::ChargeStop) } else { Action::Toggle(switch) };
+                let qr = row == Action::Toggle(Switch::WirelessAdb) && self.state.wlan_address().is_some() && self.state.can_stop_charging;
+                let row = if qr { Action::Open(Screen::ChargeStop) } else { row };
                 self.bring = Some((row, None));
+            }
+            ShadeAct::Popup(which) => {
+                if let Some(s) = &mut self.shade {
+                    s.popup = Some(which);
+                }
+            }
+            ShadeAct::ClosePopup => {
+                if let Some(s) = &mut self.shade {
+                    s.popup = None;
+                }
+            }
+            ShadeAct::ChargeLimit => {
+                match self.state.charge_stop.take() {
+                    Some(at) => self.charge_stop_kept = at,
+                    None => self.state.charge_stop = Some(self.charge_stop_kept),
+                }
+                if self.screen() == Screen::ChargeStop || self.screen() == Screen::Settings {
+                    self.refresh();
+                }
             }
             ShadeAct::Files(place) => {
                 self.close_shade(now);
@@ -548,7 +629,7 @@ impl App {
                 text,
                 when: None,
                 button: Some((l.pick(texts::shade::TURN_OFF).to_string(), ShadeAct::Do(Action::Toggle(Switch::WirelessAdb)))),
-                tap: Some(ShadeAct::Setting(Switch::WirelessAdb)),
+                tap: Some(ShadeAct::Setting(Action::Toggle(Switch::WirelessAdb))),
                 sticky: true,
             });
         }
@@ -561,7 +642,7 @@ impl App {
                 text: l.pick(texts::shade::FILE_TRANSFER_SUB).to_string(),
                 when: None,
                 button: Some((l.pick(texts::shade::TURN_OFF).to_string(), ShadeAct::Do(Action::Toggle(Switch::FileTransfer)))),
-                tap: Some(ShadeAct::Setting(Switch::FileTransfer)),
+                tap: Some(ShadeAct::Setting(Action::Toggle(Switch::FileTransfer))),
                 sticky: true,
             });
         }
@@ -635,6 +716,7 @@ impl App {
                 on,
                 act: ShadeAct::Do(Action::Toggle(Switch::Wlan)),
                 more: Some(ShadeAct::Go(Action::Open(Screen::Wlan))),
+                hold: Some(ShadeAct::Go(Action::Open(Screen::Wlan))),
             });
         }
         let wireless = s.adb && s.wireless_adb;
@@ -649,7 +731,8 @@ impl App {
             sub: Some(sub),
             on: wireless,
             act: ShadeAct::WirelessAdb,
-            more: Some(ShadeAct::Setting(Switch::WirelessAdb)),
+            more: Some(ShadeAct::Setting(Action::Toggle(Switch::WirelessAdb))),
+            hold: Some(ShadeAct::Setting(Action::Toggle(Switch::WirelessAdb))),
         });
         // While the flashlight is lit, the first slider sets how brightly,
         // as HyperOS's does.
@@ -660,23 +743,36 @@ impl App {
         };
         let sliders = [first, (Slider::Vibration, Mark::Vibrate, s.vibration)];
         let mut switches = Vec::new();
-        let mut switch = |mark: Mark, label: &str, on: bool, act: ShadeAct| switches.push(Control { mark, label: label.to_string(), sub: None, on, act, more: None });
+        // Held down, a switch with a level of its own brings its slider up,
+        // and one with a setting opens Settings at it.
+        let mut switch = |mark: Mark, label: &str, on: bool, act: ShadeAct, hold: Option<ShadeAct>| {
+            switches.push(Control { mark, label: label.to_string(), sub: None, on, act, more: None, hold });
+        };
         if let Some(on) = s.torch {
-            switch(Mark::Torch, l.pick(texts::shade::TORCH), on, ShadeAct::Torch);
+            switch(Mark::Torch, l.pick(texts::shade::TORCH), on, ShadeAct::Torch, Some(ShadeAct::Popup(Slider::Torch)));
         }
         if s.charge_limit {
-            switch(Mark::Bolt, l.pick(texts::settings::FAST_CHARGING), s.fast_charging, ShadeAct::Do(Action::Toggle(Switch::FastCharging)));
+            let row = ShadeAct::Setting(Action::Toggle(Switch::FastCharging));
+            switch(Mark::Bolt, l.pick(texts::settings::FAST_CHARGING), s.fast_charging, ShadeAct::Do(Action::Toggle(Switch::FastCharging)), Some(row));
         }
-        switch(Mark::Moon, l.pick(texts::shade::DARK_MODE), s.dark, ShadeAct::Do(Action::Theme { dark: !s.dark }));
-        switch(Mark::Vibrate, l.pick(texts::shade::VIBRATION), s.vibrate, ShadeAct::Do(Action::Toggle(Switch::Vibrate)));
-        switch(Mark::Glyph(Icon::Usb), l.pick(texts::settings::FILE_TRANSFER), s.file_transfer, ShadeAct::Do(Action::Toggle(Switch::FileTransfer)));
-        switch(Mark::Glyph(Icon::Terminal), l.pick(texts::shade::USB_DEBUGGING), s.adb, ShadeAct::Do(Action::Toggle(Switch::Adb)));
-        switch(Mark::Shot, l.pick(texts::shade::SCREENSHOT), false, ShadeAct::Screenshot);
-        switch(Mark::Glyph(Icon::Power), l.pick(texts::page::REBOOT), false, ShadeAct::Go(Action::Open(Screen::Reboot)));
-        switch(Mark::Glyph(Icon::Folder), l.pick(texts::shade::FILES), false, ShadeAct::Go(Action::Open(Screen::Files)));
-        switch(Mark::Glyph(Icon::Terminal), l.pick(texts::page::TERMINAL), false, ShadeAct::Go(Action::Open(Screen::Terminal)));
-        switch(Mark::Glyph(Icon::Phone), l.pick(texts::shade::HW_TEST), false, ShadeAct::Go(Action::Open(Screen::HwTest)));
-        switch(Mark::Glyph(Icon::Battery), l.pick(texts::shade::CHARGE_STOP), s.charge_stop.is_some(), ShadeAct::Go(Action::Open(Screen::ChargeStop)));
+        let themes = ShadeAct::Go(Action::Open(Screen::Settings));
+        switch(Mark::Moon, l.pick(texts::shade::DARK_MODE), s.dark, ShadeAct::Do(Action::Theme { dark: !s.dark }), Some(themes));
+        let strength = Some(ShadeAct::Popup(Slider::Vibration));
+        switch(Mark::Vibrate, l.pick(texts::shade::VIBRATION), s.vibrate, ShadeAct::Do(Action::Toggle(Switch::Vibrate)), strength);
+        let row = Some(ShadeAct::Setting(Action::Toggle(Switch::FileTransfer)));
+        switch(Mark::Glyph(Icon::Usb), l.pick(texts::settings::FILE_TRANSFER), s.file_transfer, ShadeAct::Do(Action::Toggle(Switch::FileTransfer)), row);
+        let row = Some(ShadeAct::Setting(Action::Toggle(Switch::Adb)));
+        switch(Mark::Glyph(Icon::Terminal), l.pick(texts::shade::USB_DEBUGGING), s.adb, ShadeAct::Do(Action::Toggle(Switch::Adb)), row);
+        let row = Some(ShadeAct::Setting(Action::ScreenshotsTo(s.screenshots_to)));
+        switch(Mark::Shot, l.pick(texts::shade::SCREENSHOT), false, ShadeAct::Screenshot, row);
+        switch(Mark::Glyph(Icon::Power), l.pick(texts::page::REBOOT), false, ShadeAct::Go(Action::Open(Screen::Reboot)), None);
+        switch(Mark::Glyph(Icon::Folder), l.pick(texts::shade::FILES), false, ShadeAct::Go(Action::Open(Screen::Files)), None);
+        switch(Mark::Glyph(Icon::Terminal), l.pick(texts::page::TERMINAL), false, ShadeAct::Go(Action::Open(Screen::Terminal)), None);
+        switch(Mark::Glyph(Icon::Phone), l.pick(texts::shade::HW_TEST), false, ShadeAct::Go(Action::Open(Screen::HwTest)), None);
+        if s.can_stop_charging {
+            let limit = Some(ShadeAct::Popup(Slider::ChargeStop));
+            switch(Mark::Glyph(Icon::Battery), l.pick(texts::shade::CHARGE_STOP), s.charge_stop.is_some(), ShadeAct::ChargeLimit, limit);
+        }
         (tiles, sliders, switches)
     }
 
@@ -700,7 +796,31 @@ impl App {
             switches,
             swiped: s.swiped,
             pressed,
+            popup: s.popup.map(|which| self.popup(which)),
         }
+    }
+
+    /// What holding down the control that does `act` does, where it does
+    /// anything.
+    fn hold_of(&self, act: ShadeAct) -> Option<ShadeAct> {
+        if self.shade.as_ref().is_some_and(|s| s.popup.is_some() || s.side != ShadeSide::Controls) {
+            return None;
+        }
+        let (tiles, _, switches) = self.controls();
+        tiles.iter().chain(switches.iter()).find(|c| c.act == act || c.more == Some(act)).and_then(|c| c.hold)
+    }
+
+    /// The slider brought up on its own for `which`.
+    fn popup(&self, which: Slider) -> Popup {
+        let (s, l) = (&self.state, self.state.lang);
+        let percent = |level: f32| format!("{}%", (level * 100.0).round() as u32);
+        let (mark, title, value, switch) = match which {
+            Slider::Torch => (Mark::Torch, l.pick(texts::hw_test::TORCH_LEVEL), percent(s.torch_level), s.torch.map(|on| (on, ShadeAct::Torch))),
+            Slider::ChargeStop => (Mark::Glyph(Icon::Battery), l.pick(texts::charge_stop::TITLE), fmt::charge_stop(l, s.charge_stop), None),
+            Slider::Vibration => (Mark::Vibrate, l.pick(texts::settings::VIBRATION_INTENSITY), percent(s.vibration), Some((s.vibrate, ShadeAct::Do(Action::Toggle(Switch::Vibrate))))),
+            Slider::Brightness => (Mark::Sun, l.pick(texts::settings::SCREEN_BRIGHTNESS), percent(slider_place(s.brightness)), None),
+        };
+        Popup { which, mark, title: title.to_string(), value, level: self.level(which), switch }
     }
 
     /// The shade `level` of the way down over the page drawn on `out`, and
@@ -877,6 +997,11 @@ fn draw_shade(model: &Model, t: &Theme, f: &Fonts) -> (Canvas, Vec<(Rect, ShadeA
         ShadeSide::Notices => draw_notices(&mut c, t, f, model, &k, y, &mut hits),
         ShadeSide::Controls => draw_controls(&mut c, t, f, model, &k, y, &mut hits),
     }
+    if let Some(p) = &model.popup {
+        draw_popup(&mut c, t, f, p, model, &k);
+        hits = popup_hits(t, p);
+        return (c, hits);
+    }
     // Two dots tell which side shows, and that there is another.
     let cy = m.h as f32 - d(28.0);
     for (i, side) in [ShadeSide::Notices, ShadeSide::Controls].iter().enumerate() {
@@ -1015,6 +1140,56 @@ fn draw_controls(c: &mut Canvas, t: &Theme, f: &Fonts, model: &Model, k: &Ink, y
 
 /// A slider standing up in `r`, its corners rounded to `radius`, lit from
 /// its foot `level` of the way up.
+/// Where a popup's slider stands and its switch under it.
+fn popup_places(t: &Theme, p: &Popup) -> (Rect, Option<(f32, f32, f32)>) {
+    let m = &t.m;
+    let d = |v: f32| m.dp(v);
+    let (w, h) = (m.w as f32, m.h as f32);
+    let (sw, sh) = (d(112.0), d(300.0));
+    let below = if p.switch.is_some() { d(96.0) } else { 0.0 };
+    let top = (h - sh - below) / 2.0 + d(20.0);
+    let slider = Rect { x: (w - sw) / 2.0, y: top, w: sw, h: sh };
+    let switch = p.switch.map(|_| (w / 2.0, top + sh + d(56.0), d(30.0)));
+    (slider, switch)
+}
+
+/// The popup's controls; a tap anywhere else puts it away.
+fn popup_hits(t: &Theme, p: &Popup) -> Vec<(Rect, ShadeAct)> {
+    let m = &t.m;
+    let mut hits = vec![(Rect { x: 0.0, y: 0.0, w: m.w as f32, h: m.h as f32 }, ShadeAct::ClosePopup)];
+    let (slider, switch) = popup_places(t, p);
+    hits.push((slider, ShadeAct::Slider(p.which)));
+    if let (Some((cx, cy, r)), Some((_, act))) = (switch, p.switch) {
+        hits.push((Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }, act));
+    }
+    hits
+}
+
+/// A slider brought up on its own over the dimmed control centre: its
+/// name and value above it, and its switch under it.
+fn draw_popup(c: &mut Canvas, t: &Theme, f: &Fonts, p: &Popup, model: &Model, k: &Ink) {
+    let m = &t.m;
+    let d = |v: f32| m.dp(v);
+    let (w, h) = (m.w as f32, m.h as f32);
+    let veil = if model.dark { Rgba::rgb(0, 0, 0).with_alpha(150) } else { Rgba::rgb(236, 236, 240).with_alpha(215) };
+    c.fill_rect(0.0, 0.0, w, h, veil);
+    let (slider, switch) = popup_places(t, p);
+    c.text_center_in(&f.heading, &p.value, w / 2.0, slider.y - d(58.0), d(34.0), k.text, w - d(40.0));
+    c.text_center_in(&f.body, &p.title, w / 2.0, slider.y - d(24.0), d(15.0), k.sub, w - d(40.0));
+    let track = if model.dark { Rgba::rgb(255, 255, 255).with_alpha(50) } else { Rgba::rgb(0, 0, 0).with_alpha(40) };
+    upright(c, slider, d(32.0), p.level, track, Rgba::rgb(255, 255, 255));
+    let lit = p.level * slider.h > d(60.0);
+    let col = if lit || !model.dark { Rgba::rgb(0x8a, 0x8a, 0x8e) } else { k.text };
+    mark(c, p.mark, slider.x + slider.w / 2.0, slider.y + slider.h - d(34.0), d(30.0), col);
+    if let (Some((cx, cy, r)), Some((on, act))) = (switch, p.switch) {
+        c.fill_circle(cx, cy, r, if on { k.on } else { k.off });
+        if model.pressed == Some(act) {
+            c.fill_circle(cx, cy, r, k.pressed);
+        }
+        mark(c, p.mark, cx, cy, d(28.0), if on { k.on_text } else { k.text });
+    }
+}
+
 fn upright(c: &mut Canvas, r: Rect, radius: f32, level: f32, bg: Rgba, lit: Rgba) {
     let fill_top = r.y + r.h * (1.0 - level.clamp(0.0, 1.0));
     let (y0, y1) = (r.y.floor() as i32, (r.y + r.h).ceil() as i32);
@@ -1203,6 +1378,55 @@ mod tests {
         let fx = app.touch(Touch::Up(0), &f, at + 60);
         assert!(fx.contains(&Effect::Torch(true)));
         assert_eq!(app.state.torch, Some(true));
+    }
+
+    #[test]
+    fn the_torch_held_down_brings_its_slider_up_and_the_slider_lights_it() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.torch = Some(false);
+        app.state.can_stop_charging = true;
+        let at = pull(&mut app, &f, W as f32 * 0.8, 1000);
+        drawn(&mut app, &f, &i, at);
+        let hits = |app: &App| app.shade.as_ref().and_then(|s| s.art.as_ref()).map(|(_, _, h)| h.clone()).unwrap();
+        let r = hits(&app).iter().find(|(_, a)| *a == ShadeAct::Torch).unwrap().0;
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        app.touch(Touch::Down(0, x, y), &f, at + 10);
+        let due = app.deadline(at + 20).expect("a hold is waited for");
+        assert!(due <= at + 10 + LONG_PRESS_MS);
+        app.tick(at + 10 + LONG_PRESS_MS);
+        app.touch(Touch::Up(0), &f, at + 600);
+        assert_eq!(app.shade.as_ref().and_then(|s| s.popup), Some(Slider::Torch));
+        assert_eq!(app.state.torch, Some(false), "holding it down does not light it");
+        if let Ok(dir) = std::env::var("SKYWARD_SHADE_PNG") {
+            let mut out = Canvas::new(app.w, app.h);
+            app.compose(&mut out, &f, &i, "12:00", at + 700);
+            out.write_png(std::fs::File::create(format!("{dir}/shade-popup.png")).unwrap()).unwrap();
+        } else {
+            drawn(&mut app, &f, &i, at + 700);
+        }
+        // Dragged down the slider, the flashlight lights, dimmer.
+        let r = hits(&app).iter().find(|(_, a)| *a == ShadeAct::Slider(Slider::Torch)).unwrap().0;
+        app.touch(Touch::Down(0, r.x + r.w / 2.0, r.y + r.h * 0.2), &f, at + 800);
+        app.touch(Touch::Move(0, r.x + r.w / 2.0, r.y + r.h * 0.6), &f, at + 830);
+        app.touch(Touch::Up(0), &f, at + 860);
+        assert_eq!(app.state.torch, Some(true));
+        assert!((app.state.torch_level - 0.6).abs() < 0.02, "{}", app.state.torch_level);
+        if let Ok(dir) = std::env::var("SKYWARD_SHADE_PNG") {
+            let mut out = Canvas::new(app.w, app.h);
+            app.compose(&mut out, &f, &i, "12:00", at + 870);
+            out.write_png(std::fs::File::create(format!("{dir}/shade-popup-lit.png")).unwrap()).unwrap();
+        }
+        // Back puts the slider away, and the shade stays.
+        app.key(Key::Back, at + 900);
+        assert!(app.shade.as_ref().is_some_and(|s| s.popup.is_none() && s.to > 0.0));
+        // The charge limit's switch turns it off, and on again where it was.
+        app.state.charge_stop = Some(85);
+        drawn(&mut app, &f, &i, at + 1000);
+        app.shade_act(ShadeAct::ChargeLimit, at + 1000);
+        assert_eq!(app.state.charge_stop, None);
+        app.shade_act(ShadeAct::ChargeLimit, at + 1100);
+        assert_eq!(app.state.charge_stop, Some(85));
     }
 
     #[test]

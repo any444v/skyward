@@ -102,7 +102,9 @@ centre: Wi-Fi and wireless adb tiles, brightness and vibration sliders standing
 up (the first sets the flashlight's strength while it is lit), and switches for
 the flashlight, fast charging, dark mode, vibration, file transfer, USB
 debugging, a screenshot, reboot, files, the terminal, the hardware test and the
-charge limit. A swipe across goes from one to the other.
+charge limit. Held down, the flashlight, vibration and charge limit switches
+bring up a slider of their own, and the others that have a setting open
+Settings at it. A swipe across goes from one to the other.
 
 ### Other features
 

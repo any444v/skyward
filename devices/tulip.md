@@ -36,11 +36,15 @@ Works on the phone:
   (Keymaster, Wi-Fi, the modem's) holding them, as the page says;
 - userspace fastbootd, when misc asks for it (`fastboot getvar` answers with
   `is-userspace: yes`), and leaving it back to the recovery;
-- the reboot menu's System, Bootloader and Power off.
+- the reboot menu's System, Bootloader and Power off;
+- decrypting `/data` with the screen lock's password;
+- written to `recovery` with `fastboot flash recovery` (with `recovery` left
+  out of `foreign`): it starts with Vol+ and Power and from `adb reboot
+  recovery`; the reboot menu's Recovery and Fastboot, `adb reboot fastboot`
+  and `fastboot reboot recovery` all come back to it.
 
-Not tried yet: unlocking with a PIN or password, restoring the system's or
-the data partition's parts of a backup, the reboot menu's Recovery (which
-starts postmarketOS on the dual-boot layout) and EDL.
+Not tried yet: restoring the system's or the data partition's parts of a
+backup, and EDL.
 
 Known gaps:
 
@@ -152,8 +156,11 @@ alone: no backup or restore of them. Skyward is only ever started with
 image works the same: super's block devices are read from its metadata, so
 `system + vendor + cust` is found as well. To let backup and restore take
 `recovery` too, remove the `[partitions]` section, or the `recovery` entry from it.
-The image can then also be written with `fastboot flash recovery`, though that has
-not been tried.
+The image can then also be written with `fastboot flash recovery`. That was
+tried on the dual-boot phone, its postmarketOS kernel saved first and
+`recovery` taken out of `foreign` for the build. The bootloader's
+`fastboot reboot recovery` only restarts the phone there; use Vol+ and Power,
+or `adb reboot recovery` from the system.
 
 What the image needs from the installed system, whatever the layout:
 

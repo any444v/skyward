@@ -5,7 +5,7 @@
 //! a time zone by its name in the tz database, a part or a place by its
 //! name, so a later version that lists them otherwise reads them the same.
 
-use crate::app::{Place, State, SystemZone, CHARGE_STOPS, SCREEN_OFF, TIME_ZONES};
+use crate::app::{Place, State, SystemZone, CHARGE_STOP_MIN, CHARGE_STOP_STEP, SCREEN_OFF, TIME_ZONES};
 use crate::Lang;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,8 @@ pub struct Settings {
     /// The level the battery stops charging at, in percent; 0 lets it
     /// charge full.
     pub charge_stop: u8,
+    /// How bright the flashlight is lit, in percent of its full strength.
+    pub torch: u8,
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
@@ -167,6 +169,7 @@ impl Settings {
             adb: state.adb,
             fast_charging: state.fast_charging,
             charge_stop: state.charge_stop.unwrap_or(0),
+            torch: (state.torch_level * 100.0).round() as u8,
             wlan: state.wlan_on,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
@@ -229,9 +232,12 @@ impl Settings {
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
         state.fast_charging = self.fast_charging;
-        let stop = Some(self.charge_stop).filter(|&at| at > 0);
-        if CHARGE_STOPS.contains(&stop) {
-            state.charge_stop = stop;
+        let at = self.charge_stop;
+        if at == 0 || ((CHARGE_STOP_MIN..100).contains(&at) && (at - CHARGE_STOP_MIN).is_multiple_of(CHARGE_STOP_STEP)) {
+            state.charge_stop = Some(at).filter(|&at| at > 0);
+        }
+        if (1..=100).contains(&self.torch) {
+            state.torch_level = f32::from(self.torch) / 100.0;
         }
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
@@ -381,7 +387,8 @@ mod tests {
             file_transfer: false,
             adb: false,
             fast_charging: true,
-            charge_stop: Some(80),
+            charge_stop: Some(85),
+            torch_level: 0.3,
             wlan_on: true,
             check_signature: true,
             keep_recovery: false,

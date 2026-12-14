@@ -64,6 +64,8 @@ pub struct State {
     pub charge_limit: bool,
     /// The flashlight, where the phone has one: whether it is lit.
     pub torch: Option<bool>,
+    /// How bright the flashlight is lit, as a share of its full strength.
+    pub torch_level: f32,
     /// The notification light, where the phone has one: its colour, by
     /// number, 0 being off.
     pub led: Option<u8>,
@@ -324,6 +326,7 @@ impl Default for State {
             torch: None,
             led: None,
             charge_stop: None,
+            torch_level: 1.0,
             can_stop_charging: false,
             charge_held: false,
             reboot: 0,

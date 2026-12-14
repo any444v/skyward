@@ -174,6 +174,8 @@ const TORCHES: [&str; 4] = ["flashlight", "torch-light0", "led:torch_0", "led:fl
 pub struct Torch {
     brightness: PathBuf,
     max: u64,
+    /// What was last written to it.
+    lit: u64,
 }
 
 impl Torch {
@@ -182,14 +184,21 @@ impl Torch {
         let leds = Path::new("/sys/class/leds");
         let dir = TORCHES.iter().map(|name| leds.join(name)).find(|d| writable(&d.join("brightness")))?;
         let max = read(&dir.join("max_brightness")).unwrap_or(255).max(1);
-        let torch = Torch { brightness: dir.join("brightness"), max };
-        let _ = torch.set(false);
+        let mut torch = Torch { brightness: dir.join("brightness"), max, lit: u64::MAX };
+        let _ = torch.light(None);
         Some(torch)
     }
 
-    pub fn set(&self, on: bool) -> Result<()> {
-        let to = if on { self.max } else { 0 };
-        fs::write(&self.brightness, to.to_string()).with_context(|| format!("write {to} to {}", self.brightness.display()))
+    /// Light the flashlight at `level` of its full strength, or put it
+    /// out; on Qualcomm's flash driver the steps are its current in mA.
+    pub fn light(&mut self, level: Option<f32>) -> Result<()> {
+        let to = level.map_or(0, |level| ((level.clamp(0.0, 1.0) * self.max as f32).round() as u64).clamp(1, self.max));
+        if to == self.lit {
+            return Ok(());
+        }
+        fs::write(&self.brightness, to.to_string()).with_context(|| format!("write {to} to {}", self.brightness.display()))?;
+        self.lit = to;
+        Ok(())
     }
 }
 

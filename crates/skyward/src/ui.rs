@@ -1969,6 +1969,7 @@ impl<'a> Pages<'a> {
             }
         }
         self.tick(now)?;
+        self.steer_torch(now);
         self.take_readings(now)?;
         // In fastboot the page follows fastbootd and the cable each second.
         if self.fastboot && self.port_at.elapsed().as_secs() >= 1 {
@@ -2123,6 +2124,17 @@ impl<'a> Pages<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Light the flashlight as the pages have it: on or off, and as
+    /// brightly as its slider stands.
+    fn steer_torch(&mut self, now: u64) {
+        let Some(torch) = &mut self.torch else { return };
+        let level = (self.app.state.torch == Some(true)).then_some(self.app.state.torch_level);
+        if let Err(e) = torch.light(level) {
+            self.app.state.torch = Some(false);
+            self.app.report(&format!("{e:#}"), now);
+        }
     }
 
     /// A battery held short of full stays plugged in for the pages while
@@ -3387,14 +3399,7 @@ impl Pages<'_> {
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
             Effect::Adb(on) => self.adb(on, now)?,
             Effect::WirelessAdb(on) => self.wireless_adb(on, now)?,
-            Effect::Torch(on) => {
-                if let Some(torch) = &self.torch
-                    && let Err(e) = torch.set(on)
-                {
-                    self.app.state.torch = Some(false);
-                    self.app.report(&format!("{e:#}"), now);
-                }
-            }
+            Effect::Torch(_) => self.steer_torch(now),
             Effect::Hash(path) => self.tools.hash(path),
             Effect::Unzip(path) => self.tools.unzip(path),
             Effect::Led(colour) => {

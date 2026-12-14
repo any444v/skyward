@@ -367,10 +367,6 @@ impl App {
                 self.refresh();
             }
             Action::HwTest(item) => return self.hw_test(item),
-            Action::ChargeStop(k) => {
-                self.state.charge_stop = CHARGE_STOPS[k];
-                self.refresh();
-            }
             Action::ScreenOff(k) => {
                 self.state.screen_off = k;
                 self.refresh();

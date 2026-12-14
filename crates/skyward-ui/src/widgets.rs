@@ -2195,6 +2195,10 @@ pub enum Caption {
     Sun,
     /// A phone between the lines of its shaking.
     Vibrate,
+    /// A battery lying down, part filled.
+    Battery,
+    /// A flashlight standing, its head up.
+    Torch,
 }
 
 /// Card with a monochrome icon caption, a slider, and an optional row below.
@@ -2234,6 +2238,20 @@ pub fn slider_card(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, caption: Capt
                     c.line(x + a, pair[0], x + b, pair[1], m.dp(1.8), t.pal.mono_icon);
                 }
             }
+        }
+        Caption::Battery => {
+            let (w, h) = (m.dp(17.0), m.dp(10.0));
+            c.stroke_round_rect(scx - w / 2.0 - m.dp(1.0), lcy - h / 2.0, w, h, m.dp(2.4), m.dp(1.8), t.pal.mono_icon);
+            c.fill_round_rect(scx + w / 2.0, lcy - m.dp(2.0), m.dp(1.8), m.dp(4.0), m.dp(0.8), t.pal.mono_icon);
+            c.fill_round_rect(scx - w / 2.0 + m.dp(1.6), lcy - h / 2.0 + m.dp(2.6), w * 0.5, h - m.dp(5.2), m.dp(0.8), t.pal.mono_icon);
+        }
+        Caption::Torch => {
+            // The head, a band across, then the handle under it.
+            c.fill_round_rect(scx - m.dp(5.5), lcy - m.dp(9.0), m.dp(11.0), m.dp(3.0), m.dp(1.0), t.pal.mono_icon);
+            c.line(scx - m.dp(4.6), lcy - m.dp(5.0), scx - m.dp(2.8), lcy - m.dp(1.0), m.dp(1.8), t.pal.mono_icon);
+            c.line(scx + m.dp(4.6), lcy - m.dp(5.0), scx + m.dp(2.8), lcy - m.dp(1.0), m.dp(1.8), t.pal.mono_icon);
+            c.stroke_round_rect(scx - m.dp(3.0), lcy - m.dp(1.0), m.dp(6.0), m.dp(10.0), m.dp(1.2), m.dp(1.8), t.pal.mono_icon);
+            c.fill_circle(scx, lcy + m.dp(2.6), m.dp(1.1), t.pal.mono_icon);
         }
     }
     // The caption is set like the account name, in the softer text colour.

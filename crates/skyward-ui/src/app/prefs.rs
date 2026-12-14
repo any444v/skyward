@@ -11,6 +11,10 @@ pub enum Slider {
     Brightness,
     /// How strongly the motor taps.
     Vibration,
+    /// The level the battery stops charging at.
+    ChargeStop,
+    /// How bright the flashlight is lit.
+    Torch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,18 +428,38 @@ impl App {
         match which {
             Slider::Brightness => slider_place(self.state.brightness),
             Slider::Vibration => self.state.vibration,
+            Slider::ChargeStop => charge_stop_place(self.state.charge_stop),
+            Slider::Torch => self.state.torch_level,
         }
+    }
+
+    /// Have a slider stand at `level` of its span; whether what it sets
+    /// came to another value the page writes out, to be drawn again whole.
+    pub(super) fn put_level(&mut self, which: Slider, level: f32) -> bool {
+        let level = level.clamp(0.0, 1.0);
+        match which {
+            Slider::Brightness => self.state.brightness = brightness_at(level),
+            Slider::Vibration => self.state.vibration = level,
+            Slider::ChargeStop => {
+                let at = charge_stop_at(level);
+                let changed = at != self.state.charge_stop;
+                self.state.charge_stop = at;
+                return changed;
+            }
+            Slider::Torch => self.state.torch_level = level.max(TORCH_LEAST),
+        }
+        false
     }
 
     /// Set a slider to `level` of its span, the brightness to the light
     /// its scale has there, and draw the slider at `track` on the page
     /// again.
     pub(super) fn set_level(&mut self, t: &Theme, which: Slider, track: Rect, level: f32) {
-        let level = level.clamp(0.0, 1.0);
-        match which {
-            Slider::Brightness => self.state.brightness = brightness_at(level),
-            Slider::Vibration => self.state.vibration = level,
+        if self.put_level(which, level) {
+            self.refresh();
         }
+        // A slider set in steps stands on the step it came to.
+        let level = self.level(which);
         if let Some(fr) = self.frame.as_mut() {
             fr.canvas.fill_rect(track.x, track.y, track.w, track.h, t.pal.card);
             widgets::slider(&mut fr.canvas, t, track.x, track.y, track.w, level);
@@ -449,6 +473,23 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::testing::*;
+
+    #[test]
+    fn the_charge_stop_slider_goes_in_steps_from_its_least_to_charging_full() {
+        assert_eq!(charge_stop_at(0.0), Some(CHARGE_STOP_MIN));
+        assert_eq!(charge_stop_at(0.5), Some(70));
+        assert_eq!(charge_stop_at(0.66), Some(80), "the nearest step");
+        assert_eq!(charge_stop_at(0.99), None, "the far end charges full");
+        for at in [Some(40), Some(65), Some(95), None] {
+            assert_eq!(charge_stop_at(charge_stop_place(at)), at);
+        }
+        let mut app = App::new(Screen::ChargeStop, W, H, PPD);
+        assert!(app.put_level(Slider::ChargeStop, 0.67), "the page tells the new level");
+        assert!(!app.put_level(Slider::ChargeStop, 0.68), "nor again while it stays");
+        assert_eq!(app.state.charge_stop, Some(80));
+        app.put_level(Slider::Torch, 0.0);
+        assert_eq!(app.state.torch_level, TORCH_LEAST, "the flashlight's slider never puts it out");
+    }
 
     #[test]
     fn the_file_transfer_switch_has_the_runtime_follow_it() {

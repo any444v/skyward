@@ -1,7 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
-    HwItem, Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT, CHARGE_RESUME, CHARGE_STOPS,
+    HwItem, Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT, CHARGE_RESUME, charge_stop_place,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
@@ -539,16 +539,14 @@ pub fn charge_stop(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
     let mut c = page(cx);
     let top = t.m.content_top;
-    let labels = CHARGE_STOPS.map(|at| fmt::charge_stop(l, at));
-    let rows: Vec<Row> = labels.iter().zip(CHARGE_STOPS).map(|(label, at)| Row::new(label).trail(Trail::Check(s.charge_stop == at))).collect();
-    let levels = widgets::list(&mut c, t, f, top, &rows);
-    let picks: Vec<Action> = (0..CHARGE_STOPS.len()).map(Action::ChargeStop).collect();
+    let value = fmt::charge_stop(l, s.charge_stop);
+    let levels = widgets::slider_card(&mut c, t, f, top, Caption::Battery, &value, charge_stop_place(s.charge_stop), None);
     let note = match s.charge_stop {
         Some(at) => texts::charge_stop::note(l, at, at.saturating_sub(CHARGE_RESUME)),
         None => l.pick(texts::charge_stop::NOTE_OFF).to_string(),
     };
     widgets::footnote(&mut c, t, f, levels.bottom, &note);
-    Frame::new(t, c, hits(&levels.rows, &picks), l.pick(texts::charge_stop::TITLE), top)
+    Frame::new(t, c, vec![Hit { rect: levels.track, action: Action::Slider(Slider::ChargeStop) }], l.pick(texts::charge_stop::TITLE), top)
 }
 
 /// Testing the phone's parts, opened from the advanced page.
@@ -566,10 +564,6 @@ pub fn hw_test(cx: &Ctx) -> Frame {
     out.extend(hits(&first.rows, &[Action::HwTest(HwItem::Colours), Action::HwTest(HwItem::Touch), Action::HwTest(HwItem::Keys)]));
     let mut rows = vec![Row::new(l.pick(texts::hw_test::VIBRATION)).subtitle(l.pick(texts::hw_test::VIBRATION_SUB)).icon(SLATE, Icon::Phone)];
     let mut acts = vec![Action::HwTest(HwItem::Vibration)];
-    if let Some(on) = s.torch {
-        rows.push(Row::new(l.pick(texts::shade::TORCH)).icon(ORANGE, Icon::Phone).trail(Trail::Switch(on)));
-        acts.push(Action::HwTest(HwItem::Torch));
-    }
     let led_names = [texts::hw_test::LED_OFF, texts::hw_test::LED_RED, texts::hw_test::LED_GREEN, texts::hw_test::LED_BLUE];
     if let Some(colour) = s.led {
         rows.push(Row::new(l.pick(texts::hw_test::LED)).icon(GREEN, Icon::Phone).trail(Trail::Value(l.pick(led_names[colour as usize % led_names.len()]))));
@@ -577,7 +571,18 @@ pub fn hw_test(cx: &Ctx) -> Frame {
     }
     let second = widgets::list(&mut c, t, f, first.bottom + t.m.card_gap, &rows);
     out.extend(hits(&second.rows, &acts));
-    widgets::footnote(&mut c, t, f, second.bottom, l.pick(texts::hw_test::SENSORS_NOTE));
+    let mut y = second.bottom;
+    // The flashlight's strength, with its switch under it.
+    if let Some(on) = s.torch {
+        let below = Row::new(l.pick(texts::shade::TORCH)).trail(Trail::Switch(on));
+        let torch = widgets::slider_card(&mut c, t, f, y + t.m.card_gap, Caption::Torch, l.pick(texts::hw_test::TORCH_LEVEL), s.torch_level, Some(below));
+        out.push(Hit { rect: torch.track, action: Action::Slider(Slider::Torch) });
+        if let Some(r) = torch.below {
+            out.push(Hit { rect: r, action: Action::HwTest(HwItem::Torch) });
+        }
+        y = torch.bottom;
+    }
+    widgets::footnote(&mut c, t, f, y, l.pick(texts::hw_test::SENSORS_NOTE));
     Frame::new(t, c, out, l.pick(texts::shade::HW_TEST), top)
 }
 

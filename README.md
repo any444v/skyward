@@ -91,9 +91,36 @@ waits to be merged, super and the logical partitions in it are not flashed.
 
 ![Check battery health and charge cycles](slides/en/out/14-specs.png)
 
+### Notifications and control centre
+
+Pull the status bar down, as on HyperOS. The left half brings the
+notifications: the time to the second and the date, then a card for wireless
+debugging that stays while it is on and goes when it is turned off, one for
+file transfer, the charging held at its limit, the drives plugged in and the
+errors met, which a swipe across clears. The right half brings the control
+centre: Wi-Fi and wireless adb tiles, brightness and vibration sliders standing
+up (the first sets the flashlight's strength while it is lit), and switches for
+the flashlight, fast charging, dark mode, vibration, file transfer, USB
+debugging, a screenshot, reboot, files, the terminal, the hardware test and the
+charge limit. A swipe across goes from one to the other.
+
 ### Other features
 
 - Reboot to system, recovery, fastboot, bootloader or EDL, and switch slots
+- Stop charging at a level chosen on a slider, from 40% to 95% in steps of
+  5% (its far end charges full); charging goes on again 5% below it, and the
+  limit holds only while Skyward runs
+- A flashlight with its strength on a slider, where the phone's LED driver
+  takes levels
+- A hardware test: screen colours, a touch grid, the keys, vibration, the
+  flashlight and the notification LED
+- Wireless adb, with the `adb connect` line also shown as a QR code
+- The file manager tells a file's SHA-256 and extracts a zip into a folder
+  beside it
+- An SD card and a USB drive on OTG as places of their own; a USB mouse and
+  keyboard work the pages
+- Wi-Fi with a random MAC address and auto-join per network, and a page of the
+  saved networks
 - Light and dark themes
 - 15 languages: 简体中文, 繁體中文, English, Türkçe, Русский, Українська, Español,
   Português (Brasil), Bahasa Indonesia, Tiếng Việt, Deutsch, Français, Italiano,

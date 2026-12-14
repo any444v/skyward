@@ -110,7 +110,7 @@ struct Model {
     date: String,
     notices: Vec<Notice>,
     tiles: Vec<Control>,
-    sliders: [(Mark, f32); 2],
+    sliders: [Upright; 2],
     switches: Vec<Control>,
     /// The card being swiped, and how far.
     swiped: Option<(NoticeId, i32)>,
@@ -132,6 +132,9 @@ enum Grip {
     /// A slider dragged from where it stood at `level0`.
     Slide { which: Slider, y0: f32, level0: f32, span: f32 },
 }
+
+/// A slider standing up: what it sets, its mark, and where it stands.
+type Upright = (Slider, Mark, f32);
 
 /// What the shade was drawn from, the drawing, and where its controls are.
 type Art = (Model, Canvas, Vec<(Rect, ShadeAct)>);
@@ -327,10 +330,7 @@ impl App {
                 let grip = match act {
                     Some(ShadeAct::Slider(which)) => {
                         let rect = s.art.as_ref().and_then(|(_, _, hits)| hits.iter().find(|(_, a)| *a == ShadeAct::Slider(which)).map(|(r, _)| *r));
-                        let level0 = match which {
-                            Slider::Brightness => slider_place(self.state.brightness),
-                            Slider::Vibration => self.state.vibration,
-                        };
+                        let level0 = self.level(which);
                         Grip::Slide { which, y0: y, level0, span: rect.map_or(span, |r| r.h) }
                     }
                     _ => Grip::Press { x0: x, y0: y, act },
@@ -377,11 +377,7 @@ impl App {
                     }
                     Grip::Swipe { x0, card: None } => s.turn = x - x0,
                     Grip::Slide { which, y0, level0, span } => {
-                        let level = (level0 + (y0 - y) / span).clamp(0.0, 1.0);
-                        match which {
-                            Slider::Brightness => self.state.brightness = brightness_at(level),
-                            Slider::Vibration => self.state.vibration = level,
-                        }
+                        self.put_level(which, level0 + (y0 - y) / span);
                         self.layer = None;
                         self.dirty = true;
                     }
@@ -622,7 +618,7 @@ impl App {
     }
 
     /// What the control centre's tiles, sliders and switches show.
-    fn controls(&self) -> (Vec<Control>, [(Mark, f32); 2], Vec<Control>) {
+    fn controls(&self) -> (Vec<Control>, [Upright; 2], Vec<Control>) {
         let (s, l) = (&self.state, self.state.lang);
         let mut tiles = Vec::new();
         if let Some(w) = &s.wlan {
@@ -655,7 +651,14 @@ impl App {
             act: ShadeAct::WirelessAdb,
             more: Some(ShadeAct::Setting(Switch::WirelessAdb)),
         });
-        let sliders = [(Mark::Sun, slider_place(s.brightness)), (Mark::Vibrate, s.vibration)];
+        // While the flashlight is lit, the first slider sets how brightly,
+        // as HyperOS's does.
+        let first = if s.torch == Some(true) {
+            (Slider::Torch, Mark::Torch, s.torch_level)
+        } else {
+            (Slider::Brightness, Mark::Sun, slider_place(s.brightness))
+        };
+        let sliders = [first, (Slider::Vibration, Mark::Vibrate, s.vibration)];
         let mut switches = Vec::new();
         let mut switch = |mark: Mark, label: &str, on: bool, act: ShadeAct| switches.push(Control { mark, label: label.to_string(), sub: None, on, act, more: None });
         if let Some(on) = s.torch {
@@ -984,7 +987,7 @@ fn draw_controls(c: &mut Canvas, t: &Theme, f: &Fonts, model: &Model, k: &Ink, y
     // The sliders standing up in the right half, as tall as two tiles.
     let sh = tile_h * 2.0 + gap;
     let sw = (col - gap) / 2.0;
-    for (i, (which, (glyph, level))) in [Slider::Brightness, Slider::Vibration].iter().zip(model.sliders.iter()).enumerate() {
+    for (i, (which, glyph, level)) in model.sliders.iter().enumerate() {
         let r = Rect { x: x0 + col + gap + i as f32 * (sw + gap), y, w: sw, h: sh };
         upright(c, r, d(24.0), *level, k.track, Rgba::rgb(255, 255, 255));
         let lit = *level * r.h > d(44.0);

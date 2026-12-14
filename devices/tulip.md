@@ -38,6 +38,20 @@ Works on the phone:
   `is-userspace: yes`), and leaving it back to the recovery;
 - the reboot menu's System, Bootloader and Power off;
 - decrypting `/data` with the screen lock's PIN;
+- the SD card (exFAT, shown read only) and a USB drive, mouse and keyboard on
+  OTG;
+- Wi-Fi with a random MAC address per network, auto-join and the saved
+  networks page; adb over the WLAN, and its `adb connect` line as a QR code
+  that a phone's camera reads;
+- the notification shade and control centre pulled from the status bar;
+- stopping charging at a level: `charging_enabled` of the `battery` supply
+  sets the charger's input suspend, the battery then reports `Discharging`
+  and `usb` goes offline though its cable stays in, so Skyward reads the
+  cable from `usb/present` while charging is held;
+- the flashlight at a chosen strength: the `flashlight` LED takes its
+  current in mA, up to 255, and writes it to both `led:torch_*` channels;
+- the notification LED (`red`, `green`, `blue`), the hardware test's
+  screen colours, a file's SHA-256 and extracting a zip;
 - written to `recovery` with `fastboot flash recovery`: it starts with Vol+
   and Power and from `adb reboot recovery`; the reboot menu's Recovery and
   Fastboot, `adb reboot fastboot` and `fastboot reboot recovery` all come
@@ -51,10 +65,14 @@ Known gaps:
 - `skyward capture` needs DRM and fails on this kernel; read
   `/dev/graphics/fb0` instead (1088 px stride, two frames high).
 - `wlan_mac.bin` is not on `persist` on the phone it was tried on, so the WLAN
-  driver uses its own default MAC address.
+  driver starts with its own default MAC address; Skyward sets the one each
+  network uses.
 - The battery driver reports one charge cycle; that is what the kernel says.
-- A mouse or keyboard on OTG is seen by the kernel, but Skyward reads only
-  the touchscreen and the phone's buttons, on every phone.
+- The accelerometer and the light and proximity sensors are behind the ADSP
+  sensor hub, which only Android talks to, so the hardware test leaves them
+  out.
+- The charge limit holds only while Skyward runs: leaving it turns charging
+  back on.
 - LineageOS builds whose `system` image has no free room fail to put
   `addon.d` back after an install (`cp: short write: No space left on
   device`), and leave `50-lineage.sh` empty; any recovery hits this, and the

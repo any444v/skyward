@@ -327,9 +327,6 @@ pub enum Action {
     ScreenOff(usize),
     /// A test of the hardware test page.
     HwTest(HwItem),
-    /// Choose the level the battery stops charging at, by place in
-    /// [`CHARGE_STOPS`].
-    ChargeStop(usize),
     /// Keep the time zone at this place in [`TIME_ZONES`].
     TimeZone(usize),
     /// Speak this language.
@@ -549,9 +546,30 @@ pub enum Shot {
 /// default.
 pub const WIRELESS_ADB_PORT: u16 = 5555;
 
-/// The levels the battery may be chosen to stop charging at; none lets it
-/// charge full.
-pub const CHARGE_STOPS: [Option<u8>; 5] = [None, Some(60), Some(70), Some(80), Some(90)];
+/// The lowest level the battery may be chosen to stop charging at, in
+/// percent: what a phone put away for a while is best kept near.
+pub const CHARGE_STOP_MIN: u8 = 40;
+
+/// The steps the level to stop charging at is chosen in, up to 100,
+/// where the battery charges full.
+pub const CHARGE_STOP_STEP: u8 = 5;
+
+/// The level to stop charging at a slider `level` of its span gives:
+/// none at its far end.
+pub fn charge_stop_at(level: f32) -> Option<u8> {
+    let steps = f32::from((100 - CHARGE_STOP_MIN) / CHARGE_STOP_STEP);
+    let at = CHARGE_STOP_MIN + (level.clamp(0.0, 1.0) * steps).round() as u8 * CHARGE_STOP_STEP;
+    (at < 100).then_some(at)
+}
+
+/// Where the slider stands for the level to stop charging at.
+pub fn charge_stop_place(at: Option<u8>) -> f32 {
+    at.map_or(1.0, |at| f32::from(at.clamp(CHARGE_STOP_MIN, 100) - CHARGE_STOP_MIN) / f32::from(100 - CHARGE_STOP_MIN))
+}
+
+/// The dimmest the flashlight's slider goes, as a share of its full
+/// strength, so that it never goes out on its slider alone.
+pub const TORCH_LEAST: f32 = 0.05;
 
 /// How far below the level chosen a battery that stopped charging there
 /// charges again.

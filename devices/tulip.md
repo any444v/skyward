@@ -23,11 +23,24 @@ Works on the phone:
   verified boot);
 - installing LineageOS's own zip over adb sideload, over the same build: the
   script rewrites super's partitions and `boot`, `recovery` is left as it was,
-  and the system starts after.
+  and the system starts after;
+- backup of boot, vbmeta, super's partitions, the modem's (EFS) and `/data`
+  to internal storage, verified; the boot part restored from it, and the
+  partitions read back the same;
+- wiping the cache partition and the caches in `/data`;
+- the screenshot (Power and Vol−), the terminal, the file manager (a folder
+  and a file made, edited, renamed and deleted), exporting logs, the
+  language, time zone and brightness settings;
+- mounting: `product`, `odm` and `system_ext` unmount and mount again;
+  `system` and `vendor` stay up, the phone's own services that run from them
+  (Keymaster, Wi-Fi, the modem's) holding them, as the page says;
+- userspace fastbootd, when misc asks for it (`fastboot getvar` answers with
+  `is-userspace: yes`), and leaving it back to the recovery;
+- the reboot menu's System, Bootloader and Power off.
 
-Not tried yet: backup and restore, wipe,
-unlocking with a PIN or password, the screenshot from the screen, and the reboot
-menu's targets.
+Not tried yet: unlocking with a PIN or password, restoring the system's or
+the data partition's parts of a backup, the reboot menu's Recovery (which
+starts postmarketOS on the dual-boot layout) and EDL.
 
 Known gaps:
 
@@ -42,6 +55,15 @@ Known gaps:
   `addon.d` back after an install (`cp: short write: No space left on
   device`), and leave `50-lineage.sh` empty; any recovery hits this, and the
   build should keep some room in `system`.
+- Userspace fastboot lives in the recovery partition, which on the dual-boot
+  layout holds postmarketOS. The reboot menu's Fastboot is refused there and
+  says why. **`adb reboot fastboot` is not**: Android 17's adbd runs
+  `reboot fastboot` itself, and init writes `boot-recovery --fastboot` to
+  misc and restarts into the recovery partition, so postmarketOS starts, and
+  keeps starting until misc is cleared. Use `adb reboot bootloader`. If it
+  happened, hold Vol− and Power for the bootloader, `fastboot boot` the image
+  (it opens in fastbootd, as misc asks), and choose Enter recovery, which
+  clears misc.
 
 ## What is different about the phone
 

@@ -1,7 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
-    Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE,
+    Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
@@ -413,6 +413,20 @@ pub fn settings(cx: &Ctx) -> Frame {
     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
+    // adb over the WLAN: how to reach it, while adb runs and a network has
+    // given an address.
+    let reach = match (s.adb && s.wireless_adb, s.wlan_address()) {
+        (true, Some(address)) => Some(format!("adb connect {address}:{WIRELESS_ADB_PORT}")),
+        (true, None) => Some(l.pick(texts::settings::WIRELESS_ADB_NO_WLAN).to_string()),
+        (false, _) => None,
+    };
+    let mut row = Row::new(l.pick(texts::settings::WIRELESS_ADB)).icon(ORANGE, Icon::Terminal).trail(Trail::Switch(s.wireless_adb));
+    if let Some(reach) = reach.as_deref() {
+        row = row.subtitle(reach);
+    }
+    let wireless = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
+    out.extend(hits(&wireless.rows, &[Action::Toggle(Switch::WirelessAdb)]));
+    y = widgets::footnote(&mut c, t, f, wireless.bottom, l.pick(texts::settings::WIRELESS_ADB_NOTE));
     if s.charge_limit {
         y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::BATTERY));
         // While a charger is plugged in, how fast it charges now.

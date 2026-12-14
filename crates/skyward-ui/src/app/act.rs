@@ -83,6 +83,7 @@ impl App {
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
                     Switch::FastCharging => &mut self.state.fast_charging,
+                    Switch::WirelessAdb => &mut self.state.wireless_adb,
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
@@ -92,6 +93,7 @@ impl App {
                     Switch::FileTransfer => return vec![Effect::FileTransfer(now_on)],
                     Switch::Adb => return vec![Effect::Adb(now_on)],
                     Switch::FastCharging => return vec![Effect::FastCharging(now_on)],
+                    Switch::WirelessAdb => return vec![Effect::WirelessAdb(now_on)],
                     _ => {}
                 }
             }

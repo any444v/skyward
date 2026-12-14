@@ -56,6 +56,9 @@ pub struct State {
     pub adb: bool,
     /// The battery charges as fast as the charger gives.
     pub fast_charging: bool,
+    /// adb also listens on the WLAN, on [`WIRELESS_ADB_PORT`]. Never kept:
+    /// it is off again once the recovery starts again.
+    pub wireless_adb: bool,
     /// The phone's battery lets the recovery hold its charge current down,
     /// which the settings offer as fast charging's switch.
     pub charge_limit: bool,
@@ -298,6 +301,7 @@ impl Default for State {
             file_transfer: true,
             adb: true,
             fast_charging: false,
+            wireless_adb: false,
             charge_limit: false,
             reboot: 0,
             wipe: [false; WIPES.len()],
@@ -518,6 +522,14 @@ impl State {
             Place::UsbDrive => &self.usb_drive,
             Place::SdCard => &self.sd_card,
             Place::Storage => &None,
+        }
+    }
+
+    /// The address the network joined has given, once it has.
+    pub fn wlan_address(&self) -> Option<std::net::Ipv4Addr> {
+        match &self.wlan.as_ref()?.joined.as_ref()?.stage {
+            Joining::Connected(link) => Some(link.address),
+            _ => None,
         }
     }
 

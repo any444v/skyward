@@ -40,7 +40,7 @@ use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
-    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, SD_CARD, USB_DRIVE,
+    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::{Keeper, Kept};
@@ -3282,6 +3282,7 @@ impl Pages<'_> {
             Effect::EnterRecovery => self.enter_recovery()?,
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
             Effect::Adb(on) => self.adb(on, now)?,
+            Effect::WirelessAdb(on) => self.wireless_adb(on, now)?,
             Effect::FastCharging(on) => {
                 if let Some(charging) = &self.charging
                     && let Err(e) = charging.set(on)
@@ -3722,6 +3723,21 @@ impl Pages<'_> {
     /// it; file transfer comes back by itself where it is on. A port that
     /// something else has takes adb on, or leaves it, when it comes back
     /// to rest.
+    /// Let adbd listen on the WLAN too, or stop: it reads the port as it
+    /// starts, so one running starts again, and the computers connected to
+    /// it with it.
+    fn wireless_adb(&mut self, on: bool, now: u64) -> Result<()> {
+        let port = if on { WIRELESS_ADB_PORT.to_string() } else { String::new() };
+        skyward_sys::set_prop("service.adb.tcp.port", &port)?;
+        skyward_sys::kmsg(if on { "adb listens on the WLAN too" } else { "adb no longer listens on the WLAN" })?;
+        if skyward_sys::prop("init.svc.adbd").as_deref() == Some("running")
+            && let Err(e) = skyward_sys::set_prop("ctl.restart", "adbd")
+        {
+            self.app.report(&format!("{e:#}"), now);
+        }
+        Ok(())
+    }
+
     fn adb(&mut self, on: bool, now: u64) -> Result<()> {
         skyward_sys::usb::set_adb(on);
         skyward_sys::kmsg(if on { "adb is turned on" } else { "adb is turned off" })?;

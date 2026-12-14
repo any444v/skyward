@@ -514,6 +514,10 @@ pub enum Shot {
     Drive(Place),
 }
 
+/// The port adb listens on over the WLAN, as `adb connect` takes by
+/// default.
+pub const WIRELESS_ADB_PORT: u16 = 5555;
+
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -535,6 +539,8 @@ pub enum Effect {
     Adb(bool),
     /// Charge the battery as fast as the charger gives, or hold it down.
     FastCharging(bool),
+    /// Let adb listen on the WLAN too, on [`WIRELESS_ADB_PORT`], or stop.
+    WirelessAdb(bool),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,

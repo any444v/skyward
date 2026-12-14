@@ -41,6 +41,8 @@ pub enum Switch {
     KeepSystems,
     /// Charge the battery as fast as the charger gives.
     FastCharging,
+    /// Let adb listen on the WLAN too.
+    WirelessAdb,
 }
 
 /// A log the logs page exports.
@@ -648,6 +650,18 @@ mod tests {
         let mut next = App::new(Screen::Home, W, H, PPD);
         next.take_settings(Some(&app.settings()), None);
         assert!(next.state.fast_charging);
+    }
+
+    #[test]
+    fn wireless_adb_is_turned_on_and_off_and_not_kept() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Settings, &f, &i);
+        assert!(!app.state.wireless_adb);
+        assert_eq!(tap(&mut app, &f, &i, Action::Toggle(Switch::WirelessAdb)), [Effect::WirelessAdb(true)]);
+        let mut next = App::new(Screen::Home, W, H, PPD);
+        next.take_settings(Some(&app.settings()), None);
+        assert!(!next.state.wireless_adb, "a root shell on the network is never turned on by itself");
+        assert_eq!(tap_at(&mut app, &f, &i, Action::Toggle(Switch::WirelessAdb), 2000), [Effect::WirelessAdb(false)]);
     }
 
     #[test]

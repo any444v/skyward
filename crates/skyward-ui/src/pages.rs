@@ -1,7 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
-    Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT,
+    HwItem, Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE, WIRELESS_ADB_PORT, CHARGE_RESUME, CHARGE_STOPS,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
@@ -77,6 +77,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::About => about(cx),
         Screen::Specs => specs(cx),
         Screen::ScreenOff => screen_off(cx),
+        Screen::ChargeStop => charge_stop(cx),
+        Screen::HwTest => hw_test(cx),
         Screen::Search => search(cx),
         Screen::Backup => backup(cx),
         Screen::Restore => restore(cx),
@@ -427,9 +429,23 @@ pub fn settings(cx: &Ctx) -> Frame {
     }
     let wireless = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
     out.extend(hits(&wireless.rows, &[Action::Toggle(Switch::WirelessAdb)]));
-    y = widgets::footnote(&mut c, t, f, wireless.bottom, l.pick(texts::settings::WIRELESS_ADB_NOTE));
-    if s.charge_limit {
+    let mut below = wireless.bottom;
+    // The line to type as a QR code, for another phone's camera to copy.
+    if let (true, Some(address)) = (s.adb && s.wireless_adb, s.wlan_address()) {
+        below = qr_card(&mut c, t, f, below + t.m.card_gap, &format!("adb connect {address}:{WIRELESS_ADB_PORT}"), l.pick(texts::settings::SCAN_TO_COPY));
+    }
+    y = widgets::footnote(&mut c, t, f, below, l.pick(texts::settings::WIRELESS_ADB_NOTE));
+    if s.charge_limit || s.can_stop_charging {
         y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::BATTERY));
+    }
+    if s.can_stop_charging {
+        let value = fmt::charge_stop(l, s.charge_stop);
+        let row = Row::new(l.pick(texts::charge_stop::TITLE)).icon(GREEN, Icon::Battery).trail(Trail::Value(&value));
+        let stop = widgets::list(&mut c, t, f, y, &[row]);
+        out.extend(hits(&stop.rows, &[Action::Open(Screen::ChargeStop)]));
+        y = stop.bottom + t.m.card_gap;
+    }
+    if s.charge_limit {
         // While a charger is plugged in, how fast it charges now.
         let now = cx.info.battery.as_ref().filter(|b| b.plugged).map(|b| {
             let mut said: Vec<String> = b.current.map(fmt::amps).into_iter().collect();
@@ -492,6 +508,77 @@ pub fn screen_off(cx: &Ctx) -> Frame {
         widgets::footnote(&mut c, t, f, y, l.pick(texts::screen_off::STAYS_ON));
     }
     Frame::new(t, c, hits(&times.rows, &picks), l.pick(texts::page::SCREEN_TIMEOUT), top)
+}
+
+/// A card holding `text` as a QR code, dark on white whatever the theme,
+/// with `caption` under it; gives where the card ends.
+fn qr_card(c: &mut Canvas, t: &Theme, f: &Fonts, y: f32, text: &str, caption: &str) -> f32 {
+    let Some(qr) = crate::qr::Qr::encode(text) else { return y };
+    let m = &t.m;
+    let quiet = 2;
+    let module = (m.dp(180.0) / (qr.size + quiet * 2) as f32).floor().max(1.0);
+    let side = module * (qr.size + quiet * 2) as f32;
+    let card_h = side + m.dp(24.0) + m.dp(44.0);
+    c.fill_round_rect(m.margin, y, m.w as f32 - m.margin * 2.0, card_h, m.card_radius, t.pal.card);
+    let x0 = (m.w as f32 - side) / 2.0;
+    let y0 = y + m.dp(16.0);
+    c.fill_round_rect(x0, y0, side, side, m.dp(8.0), Rgba::rgb(255, 255, 255));
+    for qy in 0..qr.size {
+        for qx in 0..qr.size {
+            if qr.dark(qx, qy) {
+                c.fill_rect(x0 + (qx + quiet) as f32 * module, y0 + (qy + quiet) as f32 * module, module, module, Rgba::rgb(0, 0, 0));
+            }
+        }
+    }
+    c.text_center_in(&f.body, caption, m.w as f32 / 2.0, y0 + side + m.dp(22.0), m.dp(13.0), t.pal.subtitle, m.w as f32 - m.margin * 4.0);
+    y + card_h
+}
+
+/// The level the battery stops charging at, opened from the settings.
+pub fn charge_stop(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let labels = CHARGE_STOPS.map(|at| fmt::charge_stop(l, at));
+    let rows: Vec<Row> = labels.iter().zip(CHARGE_STOPS).map(|(label, at)| Row::new(label).trail(Trail::Check(s.charge_stop == at))).collect();
+    let levels = widgets::list(&mut c, t, f, top, &rows);
+    let picks: Vec<Action> = (0..CHARGE_STOPS.len()).map(Action::ChargeStop).collect();
+    let note = match s.charge_stop {
+        Some(at) => texts::charge_stop::note(l, at, at.saturating_sub(CHARGE_RESUME)),
+        None => l.pick(texts::charge_stop::NOTE_OFF).to_string(),
+    };
+    widgets::footnote(&mut c, t, f, levels.bottom, &note);
+    Frame::new(t, c, hits(&levels.rows, &picks), l.pick(texts::charge_stop::TITLE), top)
+}
+
+/// Testing the phone's parts, opened from the advanced page.
+pub fn hw_test(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = page(cx);
+    let top = t.m.content_top;
+    let mut out = Vec::new();
+    let screen = [
+        Row::new(l.pick(texts::hw_test::COLOURS)).subtitle(l.pick(texts::hw_test::COLOURS_SUB)).icon(BLUE, Icon::Phone),
+        Row::new(l.pick(texts::hw_test::TOUCH)).subtitle(l.pick(texts::hw_test::TOUCH_SUB)).icon(GREEN, Icon::Phone),
+        Row::new(l.pick(texts::hw_test::KEYS)).subtitle(l.pick(texts::hw_test::KEYS_SUB)).icon(ORANGE, Icon::Power),
+    ];
+    let first = widgets::list(&mut c, t, f, top, &screen);
+    out.extend(hits(&first.rows, &[Action::HwTest(HwItem::Colours), Action::HwTest(HwItem::Touch), Action::HwTest(HwItem::Keys)]));
+    let mut rows = vec![Row::new(l.pick(texts::hw_test::VIBRATION)).subtitle(l.pick(texts::hw_test::VIBRATION_SUB)).icon(SLATE, Icon::Phone)];
+    let mut acts = vec![Action::HwTest(HwItem::Vibration)];
+    if let Some(on) = s.torch {
+        rows.push(Row::new(l.pick(texts::shade::TORCH)).icon(ORANGE, Icon::Phone).trail(Trail::Switch(on)));
+        acts.push(Action::HwTest(HwItem::Torch));
+    }
+    let led_names = [texts::hw_test::LED_OFF, texts::hw_test::LED_RED, texts::hw_test::LED_GREEN, texts::hw_test::LED_BLUE];
+    if let Some(colour) = s.led {
+        rows.push(Row::new(l.pick(texts::hw_test::LED)).icon(GREEN, Icon::Phone).trail(Trail::Value(l.pick(led_names[colour as usize % led_names.len()]))));
+        acts.push(Action::HwTest(HwItem::Led));
+    }
+    let second = widgets::list(&mut c, t, f, first.bottom + t.m.card_gap, &rows);
+    out.extend(hits(&second.rows, &acts));
+    widgets::footnote(&mut c, t, f, second.bottom, l.pick(texts::hw_test::SENSORS_NOTE));
+    Frame::new(t, c, out, l.pick(texts::shade::HW_TEST), top)
 }
 
 /// Mount manager: the slot's partitions, each with a switch to mount it
@@ -750,13 +837,71 @@ pub fn specs(cx: &Ctx) -> Frame {
         y = widgets::info_card(&mut c, t, f, y + gap, &rows);
     }
 
+    // The processor's clusters, and how warm it and the graphics run.
+    let hw = &i.hardware;
+    let mut processor = Vec::new();
+    if !hw.clusters.is_empty() {
+        processor.push((l.pick(texts::specs::CORES), fmt::clusters(&hw.clusters)));
+    }
+    if let Some(v) = hw.cpu_temp {
+        processor.push((l.pick(texts::specs::CPU_TEMPERATURE), fmt::celsius(v)));
+    }
+    if let Some(v) = hw.gpu_temp {
+        processor.push((l.pick(texts::specs::GPU_TEMPERATURE), fmt::celsius(v)));
+    }
+    if !processor.is_empty() {
+        y = widgets::info_card(&mut c, t, f, y + gap, &processor);
+    }
+
+    // Internal storage, and the chip it lives on: who made it, when, and
+    // how worn it is.
+    let mut storage_rows = Vec::new();
     if let Some(storage) = &i.storage {
         let total = fmt::capacity(storage.total);
         let storage = match storage.free.map(fmt::gb) {
             Some(free) => texts::specs::free_of(l, free, total),
             None => texts::specs::total_unmounted(l, total),
         };
-        y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::INTERNAL_STORAGE), storage)]);
+        storage_rows.push((l.pick(texts::specs::INTERNAL_STORAGE), storage));
+    }
+    if let Some(chip) = &hw.chip {
+        storage_rows.push((l.pick(texts::specs::STORAGE_CHIP), fmt::chip(chip)));
+        if let Some(made) = chip.made {
+            storage_rows.push((l.pick(texts::specs::MADE), fmt::made(made)));
+        }
+        if let Some(wear) = chip.wear {
+            storage_rows.push((l.pick(texts::specs::WEAR), fmt::chip_wear(l, wear)));
+        }
+        if let Some(spare) = chip.reserve {
+            storage_rows.push((l.pick(texts::specs::SPARE_BLOCKS), fmt::spare(l, spare).to_string()));
+        }
+    }
+    if !storage_rows.is_empty() {
+        y = widgets::info_card(&mut c, t, f, y + gap, &storage_rows);
+    }
+
+    // The board, the panel on it, and how long it has run.
+    let mut board = Vec::new();
+    if let Some(p) = &hw.panel {
+        board.push((l.pick(texts::specs::PANEL), fmt::panel_name(p)));
+    }
+    if let Some(v) = &hw.revision {
+        board.push((l.pick(texts::specs::HARDWARE_REVISION), v.clone()));
+    }
+    if let Some(v) = &hw.region {
+        board.push((l.pick(texts::specs::REGION), v.clone()));
+    }
+    if let Some(v) = &hw.serial {
+        board.push((l.pick(texts::specs::SERIAL), v.clone()));
+    }
+    if let Some(mac) = cx.state.wlan.as_ref().and_then(|w| w.device_mac) {
+        board.push((l.pick(texts::specs::WLAN_MAC), skyward_net::saved::mac_text(mac)));
+    }
+    if let Some(v) = hw.uptime {
+        board.push((l.pick(texts::specs::UPTIME), fmt::uptime(l, v)));
+    }
+    if !board.is_empty() {
+        y = widgets::info_card(&mut c, t, f, y + gap, &board);
     }
     let links = widgets::list(&mut c, t, f, y + gap, &[
         Row::new(l.pick(texts::page::LICENSE)).trail(Trail::Value("AGPL-3.0")),
@@ -2448,6 +2593,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
+        Row::new(l.pick(texts::shade::HW_TEST)).icon(BLUE, Icon::Phone),
     ]);
     let out = hits(&tools.rows, &[
         Action::Open(Screen::Files),
@@ -2456,6 +2602,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Filesystems),
         Action::Open(Screen::Logs),
         Action::Open(Screen::Update),
+        Action::Open(Screen::HwTest),
     ]);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
 }
@@ -3499,6 +3646,21 @@ pub fn file_info(cx: &Ctx) -> Frame {
         rows.push(Row::new(l.pick(texts::files::EDIT)));
         acts.push(Action::EditEntry);
     }
+    let path = Path::new(&s.files.path).join(&e.name).to_string_lossy().into_owned();
+    let hash = s.hash.as_ref().filter(|(p, _)| *p == path).map(|(_, sum)| sum);
+    if e.kind == FileKind::File {
+        let row = Row::new(l.pick(texts::files::SHA256));
+        rows.push(match hash {
+            Some(None) => row.trail(Trail::Value(l.pick(texts::files::WORKING))),
+            _ => row,
+        });
+        acts.push(Action::HashEntry);
+    }
+    if e.kind == FileKind::File && Path::new(&e.name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        let row = Row::new(l.pick(texts::files::EXTRACT));
+        rows.push(if s.unzipping { row.trail(Trail::Value(l.pick(texts::files::WORKING))) } else { row });
+        acts.push(Action::UnzipEntry);
+    }
     rows.extend([Row::new(l.pick(texts::files::COPY)), Row::new(l.pick(texts::files::MOVE_TO)), Row::new(l.pick(texts::files::RENAME))]);
     acts.extend([Action::PickEntry(FileOp::Copy), Action::PickEntry(FileOp::Move), Action::RenameEntry]);
     // A link's own permissions mean nothing; its target is changed where
@@ -3512,12 +3674,21 @@ pub fn file_info(cx: &Ctx) -> Frame {
     let actions = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
     let mut out = hits(&actions.rows, &acts);
     let mut bottom = actions.bottom;
+    // The sum in groups of eight, which wrap where the line ends.
+    match hash {
+        Some(Some(Ok(sum))) => {
+            let grouped: Vec<&str> = sum.as_bytes().chunks(8).map(|g| std::str::from_utf8(g).unwrap_or_default()).collect();
+            bottom = widgets::footnote(&mut c, t, f, bottom, &format!("SHA-256: {}", grouped.join(" ")));
+        }
+        Some(Some(Err(why))) => bottom = widgets::footnote(&mut c, t, f, bottom, why),
+        _ => {}
+    }
     if s.asking_delete {
         let what = match folder {
             true => texts::files::ask_delete_folder(l, &e.name),
             false => texts::files::ask_delete(l, &e.name),
         };
-        let y = widgets::footnote(&mut c, t, f, actions.bottom, &what);
+        let y = widgets::footnote(&mut c, t, f, bottom, &what);
         let (label, danger) = confirm_label(Confirm::DeleteEntry, cx.state);
         let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
         out.push(Hit { rect: track, action: Action::Confirm(Confirm::DeleteEntry) });

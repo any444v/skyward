@@ -62,6 +62,17 @@ pub struct State {
     /// The phone's battery lets the recovery hold its charge current down,
     /// which the settings offer as fast charging's switch.
     pub charge_limit: bool,
+    /// The flashlight, where the phone has one: whether it is lit.
+    pub torch: Option<bool>,
+    /// The notification light, where the phone has one: its colour, by
+    /// number, 0 being off.
+    pub led: Option<u8>,
+    /// The level the battery stops charging at, where one is chosen.
+    pub charge_stop: Option<u8>,
+    /// The phone's battery lets the recovery stop its charging.
+    pub can_stop_charging: bool,
+    /// Charging stopped as the battery came to [`State::charge_stop`].
+    pub charge_held: bool,
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
@@ -222,6 +233,11 @@ pub struct State {
     /// Deleting the entry the file page shows, or the backup the restore
     /// page shows, was asked for; a swipe confirms it.
     pub asking_delete: bool,
+    /// The file whose SHA-256 was asked for, and the sum once it is worked
+    /// out, or why it could not be.
+    pub hash: Option<(String, Option<Result<String, String>>)>,
+    /// A zip is being extracted.
+    pub unzipping: bool,
     /// A copy or move waiting on what to do with the names taken where it
     /// goes, and those names.
     pub clash: Option<Clash>,
@@ -305,6 +321,11 @@ impl Default for State {
             fast_charging: false,
             wireless_adb: false,
             charge_limit: false,
+            torch: None,
+            led: None,
+            charge_stop: None,
+            can_stop_charging: false,
+            charge_held: false,
             reboot: 0,
             wipe: [false; WIPES.len()],
             wipe_drives: Vec::new(),
@@ -374,6 +395,8 @@ impl Default for State {
             editor: None,
             text_clip: None,
             asking_delete: false,
+            hash: None,
+            unzipping: false,
             clash: None,
             job: None,
             relabel: None,

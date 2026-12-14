@@ -7,7 +7,7 @@ use crate::texts;
 use jiff::civil::DateTime;
 pub use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use skyward_info::{Battery, Charge, Cpu, PatchLevel, Storage};
+use skyward_info::{Battery, Charge, Chip, ChipKind, Cpu, Panel, PatchLevel, Storage};
 use skyward_install::ota::Trouble;
 use skyward_install::{Candidate as FlashCandidate, Failure, ImageKind, Place as FlashPlace, Ramdisk, Refusal, Target as FlashTarget};
 use skyward_net::download::Failure as DownloadFailure;
@@ -19,6 +19,54 @@ use skyward_vab::{Hold, Slot, SnapshotState, Standing};
 use std::sync::OnceLock;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// The processor's clusters, slowest first: `4 × 1.61 GHz · 4 × 1.80 GHz`.
+pub fn clusters(clusters: &[(u32, u32)]) -> String {
+    clusters.iter().map(|(n, khz)| format!("{n} × {:.2} GHz", *khz as f64 / 1e6)).collect::<Vec<_>>().join(" · ")
+}
+
+/// The storage chip by its maker, model and kind: `Samsung DH6DAB · eMMC`.
+pub fn chip(c: &Chip) -> String {
+    let kind = match c.kind {
+        ChipKind::Emmc => "eMMC",
+        ChipKind::Ufs => "UFS",
+    };
+    [c.maker.as_str(), c.model.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" ") + " · " + kind
+}
+
+/// The month a chip was made in: `10/2018`.
+pub fn made((year, month): (u16, u8)) -> String {
+    format!("{month:02}/{year}")
+}
+
+/// How much of its life a chip has used, from the tenth it tells.
+pub fn chip_wear(l: Lang, tenth: u8) -> String {
+    match tenth {
+        1..=10 => format!("{}–{}%", (tenth - 1) * 10, tenth * 10),
+        _ => l.pick(texts::specs::WORN_OUT).to_string(),
+    }
+}
+
+/// How much of its spare blocks a chip has used.
+pub fn spare(l: Lang, level: u8) -> &'static str {
+    l.pick(match level {
+        1 => texts::specs::SPARE_NORMAL,
+        2 => texts::specs::SPARE_80,
+        _ => texts::specs::SPARE_90,
+    })
+}
+
+pub fn panel_name(p: &Panel) -> String {
+    match p {
+        Panel::Known { maker, controller } => format!("{maker} · {controller}"),
+        Panel::Named(name) => name.clone(),
+    }
+}
+
+/// How long the phone has run, to the minute.
+pub fn uptime(l: Lang, seconds: u64) -> String {
+    texts::specs::uptime_value(l, seconds / 3600, seconds / 60 % 60)
+}
 
 /// Marketed RAM size: the smallest standard module size that holds `MemTotal`.
 pub fn ram(kib: u64) -> String {
@@ -670,6 +718,31 @@ pub fn utc_offset(unix: i64, zone: &TimeZone) -> String {
     format!("UTC{}{:02}:{:02}", if seconds < 0 { '−' } else { '+' }, minutes / 60, minutes % 60)
 }
 
+/// The days of the week, Monday first, as each language names them.
+const WEEKDAYS: [Text; 7] = [
+    texts::date::weekday::MONDAY,
+    texts::date::weekday::TUESDAY,
+    texts::date::weekday::WEDNESDAY,
+    texts::date::weekday::THURSDAY,
+    texts::date::weekday::FRIDAY,
+    texts::date::weekday::SATURDAY,
+    texts::date::weekday::SUNDAY,
+];
+
+/// The time of day to the second in `zone`: `21:07:45`.
+pub fn clock_seconds(unix: i64, zone: &TimeZone) -> String {
+    let d = local(unix, zone);
+    format!("{:02}:{:02}:{:02}", d.hour(), d.minute(), d.second())
+}
+
+/// The day of the week and the day a Unix time falls on in `zone`, as the
+/// shade shows it: `Tuesday, December 15`.
+pub fn weekday_date(l: Lang, unix: i64, zone: &TimeZone) -> String {
+    let d = local(unix, zone);
+    let weekday = l.pick(WEEKDAYS[d.weekday().to_monday_zero_offset() as usize]);
+    texts::date::weekday_day(l, weekday, l.pick(MONTHS[(d.month() - 1) as usize]), d.day())
+}
+
 /// The day a Unix time falls on in `zone`, `2026年5月8日`.
 pub fn date(l: Lang, unix: i64, zone: &TimeZone) -> String {
     let d = local(unix, zone);
@@ -851,6 +924,14 @@ pub fn partition_short(l: Lang, partition: &FlashTarget) -> &'static str {
         FlashPlace::Logical => texts::flash::NO_ROOM,
         FlashPlace::Slotted | FlashPlace::Single => texts::flash::TOO_SMALL,
     })
+}
+
+/// The level the battery stops charging at, or that it charges full.
+pub fn charge_stop(l: Lang, at: Option<u8>) -> String {
+    match at {
+        Some(at) => format!("{at}%"),
+        None => l.pick(texts::charge_stop::OFF).into(),
+    }
 }
 
 /// How long the screen stays on with nothing touched: `30 秒`, `2 分钟`,

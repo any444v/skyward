@@ -35,9 +35,11 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::Filesystems
         | Screen::Filesystem
         | Screen::PartWork
+        | Screen::HwTest
         | Screen::Logs => Some(Screen::Advanced),
         Screen::Settings
         | Screen::ScreenOff
+        | Screen::ChargeStop
         | Screen::Language
         | Screen::TimeZone
         | Screen::TimeZones(_)

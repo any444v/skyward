@@ -47,6 +47,7 @@ mod entry;
 mod filesystem;
 mod frame;
 mod input;
+mod hwtest;
 mod install;
 mod keys;
 mod manager;
@@ -58,6 +59,7 @@ mod prefs;
 mod reboot;
 mod relabel;
 mod scroll;
+mod shade;
 mod skyward;
 mod state;
 mod systems;
@@ -76,6 +78,7 @@ pub use decrypt::*;
 pub use entry::*;
 pub use filesystem::*;
 pub use frame::*;
+pub use hwtest::{HwItem, LED_COLOURS};
 pub use install::*;
 pub use manager::*;
 pub use mount::*;
@@ -83,6 +86,7 @@ pub use pointer::*;
 pub use prefs::*;
 pub use reboot::*;
 pub use relabel::*;
+pub use shade::{Notice, NoticeId, ShadeSide};
 pub use skyward::*;
 pub use state::*;
 pub use systems::*;
@@ -222,6 +226,11 @@ pub enum Screen {
     WlanAdd,
     /// Every network kept, each to be looked at, changed and forgotten.
     WlanSaved,
+    /// The level the battery stops charging at, to choose.
+    ChargeStop,
+    /// Testing the phone's parts: the panel's colours, the touchscreen,
+    /// the keys, the motor, the flashlight and the sensors.
+    HwTest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,6 +325,11 @@ pub enum Action {
     Dismiss,
     /// Keep the screen on for this choice in [`SCREEN_OFF`].
     ScreenOff(usize),
+    /// A test of the hardware test page.
+    HwTest(HwItem),
+    /// Choose the level the battery stops charging at, by place in
+    /// [`CHARGE_STOPS`].
+    ChargeStop(usize),
     /// Keep the time zone at this place in [`TIME_ZONES`].
     TimeZone(usize),
     /// Speak this language.
@@ -402,6 +416,10 @@ pub enum Action {
     RenameEntry,
     /// Open the file the file page shows to edit it.
     EditEntry,
+    /// Work out the SHA-256 of the file the file page shows.
+    HashEntry,
+    /// Extract the zip the file page shows into a folder beside it.
+    UnzipEntry,
     /// Install the file the file page shows.
     InstallEntry,
     /// Write the file the editor page shows as it now stands.
@@ -531,6 +549,14 @@ pub enum Shot {
 /// default.
 pub const WIRELESS_ADB_PORT: u16 = 5555;
 
+/// The levels the battery may be chosen to stop charging at; none lets it
+/// charge full.
+pub const CHARGE_STOPS: [Option<u8>; 5] = [None, Some(60), Some(70), Some(80), Some(90)];
+
+/// How far below the level chosen a battery that stopped charging there
+/// charges again.
+pub const CHARGE_RESUME: u8 = 5;
+
 /// Work the runtime carries out on the UI's behalf.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -554,6 +580,16 @@ pub enum Effect {
     FastCharging(bool),
     /// Let adb listen on the WLAN too, on [`WIRELESS_ADB_PORT`], or stop.
     WirelessAdb(bool),
+    /// Light the flashlight, or put it out.
+    Torch(bool),
+    /// Work out the SHA-256 of the file at this path, telling it with
+    /// [`App::file_hashed`].
+    Hash(String),
+    /// Extract the zip at this path into a folder beside it, telling how
+    /// it went with [`App::unzipped`].
+    Unzip(String),
+    /// Light the notification light: off, then red, green or blue.
+    Led(u8),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,
@@ -1418,6 +1454,21 @@ pub struct App {
     charging: Option<Charging>,
     charge_art: Option<charge::Art>,
     charge_canvas: Option<Canvas>,
+    /// The notifications and control centre pulled down from the status
+    /// bar, while they are down or on their way.
+    shade: Option<shade::Shade>,
+    /// The time to the second, in Unix seconds, for the shade's clock.
+    unix: i64,
+    /// What went wrong and was told, kept for the notifications.
+    reports: Vec<shade::Report>,
+    report_seq: u32,
+    /// The notifications swiped away that would show again.
+    dismissed: Vec<NoticeId>,
+    /// When a screenshot asked for from the shade is taken, once it has
+    /// gone.
+    shot_due: Option<u64>,
+    /// A hardware test over the whole screen, while it runs.
+    hw: Option<hwtest::HwRun>,
     /// While a text field's cursor is up: the page, how many edits had
     /// been typed, and when it came up whole on them. It shows for the
     /// first half of each blink from then on, so it is whole again at each
@@ -1525,6 +1576,13 @@ impl App {
             charging: None,
             charge_art: None,
             charge_canvas: None,
+            shade: None,
+            unix: 0,
+            reports: Vec::new(),
+            report_seq: 0,
+            dismissed: Vec::new(),
+            shot_due: None,
+            hw: None,
             blink: None,
             edits: 0,
             caret_shown: false,
@@ -1706,6 +1764,8 @@ impl App {
             chord,
             sidebar,
             self.lock_deadline(),
+            self.shade_deadline(now).filter(|_| self.display_on),
+            self.shot_due,
         ]
         .into_iter()
             .flatten()
@@ -1817,6 +1877,7 @@ impl App {
             self.dirty = true;
         }
         self.tick_lock(now);
+        fx.extend(self.tick_shade(now));
         if self.blink_at(now).is_some_and(|(on, _)| on != self.caret_shown) || self.morph.is_some() || self.turn.is_some() {
             self.dirty = true;
         }

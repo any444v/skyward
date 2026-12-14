@@ -44,6 +44,16 @@ impl App {
             }
             return Vec::new();
         }
+        // A hardware test over the whole screen takes every finger.
+        if self.hw_touch(ev, now) {
+            self.stir(now);
+            return Vec::new();
+        }
+        // The shade, pulled down from the status bar, takes the finger.
+        if let Some(fx) = self.shade_touch(ev, now) {
+            self.stir(now);
+            return fx;
+        }
         // A finger on the glass puts the keys' light out, whatever a key
         // held down was doing comes to nothing, and a page sliding comes to
         // rest.
@@ -517,6 +527,10 @@ impl App {
             self.button = Some((key, Press::Spent));
             return fx;
         }
+        if self.hw_key(key) {
+            self.stir(now);
+            return fx;
+        }
         // A key other than power sends the charging screen away for the
         // page, and does nothing else.
         if key != Key::Power && self.charge_shown() {
@@ -570,6 +584,10 @@ impl App {
     /// held is timed from when it went down, the screen goes off from now.
     fn key_down(&mut self, key: Key, at: u64, now: u64) -> Vec<Effect> {
         match key {
+            Key::Back if self.shade_back(now) => {
+                self.button = Some((key, Press::Spent));
+                Vec::new()
+            }
             Key::Back => {
                 self.button = Some((key, Press::Spent));
                 self.act(Action::Back, at)

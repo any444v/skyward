@@ -439,6 +439,26 @@ impl App {
         }
     }
 
+    /// The runtime worked out the SHA-256 of the file at `path`, or could
+    /// not.
+    pub fn file_hashed(&mut self, path: String, sum: Result<String, String>) {
+        if self.state.hash.as_ref().is_some_and(|(p, _)| *p == path) {
+            self.state.hash = Some((path, Some(sum)));
+            self.refresh();
+        }
+    }
+
+    /// The runtime extracted a zip into the folder `into`, or could not.
+    pub fn unzipped(&mut self, into: Result<String, String>, now: u64) {
+        self.state.unzipping = false;
+        self.refresh();
+        let l = self.state.lang;
+        match into {
+            Ok(folder) => self.say(&texts::files::unzipped(l, folder), now),
+            Err(why) => self.report(&texts::files::unzip_failed(l, why), now),
+        }
+    }
+
     /// The runtime listed a folder for the file manager at `listed`, in Unix
     /// seconds, or could not: it becomes the folder shown.
     pub fn set_files(&mut self, folder: String, files: Result<Vec<FileRow>, String>, listed: i64) {

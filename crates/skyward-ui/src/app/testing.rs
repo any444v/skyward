@@ -34,6 +34,7 @@ pub(super) fn info() -> DeviceInfo {
         slot: None,
         snapshot: SnapshotState::None,
         boot: Boot { unlocked: None, verified: None },
+        hardware: Default::default(),
     }
 }
 
@@ -342,6 +343,7 @@ pub(super) fn joined(name: &str, stage: Joining) -> Wlan {
         networks: vec![n.clone()],
         joined: Some(skyward_net::wlan::Joined { ssid: n.ssid, name: n.name, security: n.security, stage }),
         mac: None,
+        device_mac: None,
     }
 }
 

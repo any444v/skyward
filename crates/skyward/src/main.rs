@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 mod backup;
 mod charging;
+#[cfg(any(target_os = "android", test))]
+mod filetools;
 #[cfg(target_os = "android")]
 mod decrypt;
 #[cfg(target_os = "android")]

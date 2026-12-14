@@ -869,7 +869,7 @@ fn main() -> Result<()> {
         ("131-home-light-wlan", Screen::Home, false, &|app| app.state.wlan = Some(joined(Joining::Connected(router_link())))),
         ("132-wlan-light-off", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan::default())),
         ("133-wlan-dark-starting", Screen::Wlan, true, &|app| app.state.wlan = Some(Wlan { power: Power::Starting, ..Wlan::default() })),
-        ("134-wlan-light-nearby", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None, mac: None })),
+        ("134-wlan-light-nearby", Screen::Wlan, false, &|app| app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None, mac: None, device_mac: None })),
         ("135-wlan-light-joined", Screen::Wlan, false, &|app| app.state.wlan = Some(joined(Joining::Connected(router_link())))),
         ("136-wlan-dark-wrong-password", Screen::Wlan, true, &|app| app.state.wlan = Some(joined(Joining::WrongPassword))),
         ("137-wlan-light-addressing", Screen::Wlan, false, &|app| app.state.wlan = Some(joined(Joining::Addressing))),
@@ -918,7 +918,7 @@ fn main() -> Result<()> {
             app.state.wlan = Some(joined(Joining::Connected(Link { reach: Some(login), ..router_link() })));
         }),
         ("205-wlan-light-saved", Screen::Wlan, false, &|app| {
-            app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None, mac: None });
+            app.state.wlan = Some(Wlan { power: Power::On, networks: nearby(), joined: None, mac: None, device_mac: None });
             app.state.saved = kept_networks();
             app.state.left = vec![b"Skyward".to_vec()];
         }),
@@ -2368,7 +2368,7 @@ fn nearby() -> Vec<Network> {
 fn joined(stage: Joining) -> Wlan {
     let n = nearby();
     let j = Joined { ssid: n[0].ssid.clone(), name: n[0].name.clone(), security: n[0].security, stage };
-    Wlan { power: Power::On, networks: n, joined: Some(j), mac: None }
+    Wlan { power: Power::On, networks: n, joined: Some(j), mac: None, device_mac: None }
 }
 
 /// Networks joined before: two of [`nearby`], and two out of range, one of
@@ -2523,6 +2523,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
         slot: Some(Slot::B),
         snapshot: SnapshotState::None,
         boot: Boot { unlocked: Some(true), verified: Some("orange".into()) },
+        hardware: Default::default(),
     }
 }
 

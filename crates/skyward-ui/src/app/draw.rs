@@ -199,8 +199,19 @@ impl App {
     /// as the panel goes off or comes up.
     pub fn compose(&mut self, out: &mut Canvas, f: &Fonts, info: &DeviceInfo, clock: &str, now: u64) {
         let charge = self.charging.as_ref().map_or(0.0, |c| c.shown.level(now));
+        if self.hw.is_some() {
+            self.compose_hw(out, f);
+            out.dim(self.curtain.level(now));
+            return;
+        }
+        let shade = self.shade_level(now);
         if charge < 1.0 {
-            self.compose_page(out, f, info, clock, now);
+            if shade < 1.0 || !self.shade_frosted() {
+                self.compose_page(out, f, info, clock, now);
+            }
+            if shade > 0.0 {
+                self.compose_shade(out, f, info, clock, shade);
+            }
         }
         if charge > 0.0 {
             self.compose_charging(out, f, info, charge, now);
@@ -752,6 +763,7 @@ impl App {
     /// Show the user what the runtime has to say about work it was asked
     /// to do.
     pub fn report(&mut self, text: &str, now: u64) {
+        self.keep_report(text);
         self.say(text, now);
     }
 

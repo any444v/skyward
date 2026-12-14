@@ -890,7 +890,7 @@ mod tests {
     fn a_tap_on_one_of_two_fields_types_into_it_from_where_the_finger_was() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None, device_mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         tap(&mut app, &f, &i, Action::AddNetwork);
         type_text(&mut app, &f, &i, "home");

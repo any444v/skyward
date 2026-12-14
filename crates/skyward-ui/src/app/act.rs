@@ -53,7 +53,7 @@ impl App {
             Action::Toggle(Switch::Wlan) => {
                 let w = self.state.wlan.as_mut().expect("the WLAN switch shows on a phone whose WLAN is brought up");
                 let on = matches!(w.power, Power::Off | Power::Failed(_));
-                *w = Wlan { power: if on { Power::Starting } else { Power::Off }, ..Wlan::default() };
+                *w = Wlan { power: if on { Power::Starting } else { Power::Off }, device_mac: w.device_mac, ..Wlan::default() };
                 self.state.wlan_on = on;
                 self.state.asked_join = None;
                 self.refresh();
@@ -286,6 +286,23 @@ impl App {
                 self.open(Screen::Rename);
             }
             Action::EditEntry => return vec![Effect::OpenText(self.entry_path())],
+            Action::HashEntry => {
+                let path = self.entry_path();
+                if self.state.hash.as_ref().is_some_and(|(p, sum)| *p == path && sum.is_none()) {
+                    return Vec::new();
+                }
+                self.state.hash = Some((path.clone(), None));
+                self.refresh();
+                return vec![Effect::Hash(path)];
+            }
+            Action::UnzipEntry => {
+                if self.state.unzipping {
+                    return Vec::new();
+                }
+                self.state.unzipping = true;
+                self.refresh();
+                return vec![Effect::Unzip(self.entry_path())];
+            }
             Action::InstallEntry => {
                 let size = self.state.file.as_ref().expect("the file page shows an entry").size;
                 return self.install_opened(self.entry_path(), size, now);
@@ -347,6 +364,11 @@ impl App {
                     FsChoice::Remake(k) => FsAction::Remake(row.others[k].clone()),
                 };
                 self.state.fs_action = action;
+                self.refresh();
+            }
+            Action::HwTest(item) => return self.hw_test(item),
+            Action::ChargeStop(k) => {
+                self.state.charge_stop = CHARGE_STOPS[k];
                 self.refresh();
             }
             Action::ScreenOff(k) => {

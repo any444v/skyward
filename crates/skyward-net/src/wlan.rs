@@ -17,6 +17,9 @@ pub struct Wlan {
     pub joined: Option<Joined>,
     /// The MAC address the interface has now, while it is on.
     pub mac: Option<[u8; 6]>,
+    /// The phone's own MAC address, as the driver came up with it, once
+    /// the WLAN has been on.
+    pub device_mac: Option<[u8; 6]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

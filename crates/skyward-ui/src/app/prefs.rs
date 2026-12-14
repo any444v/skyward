@@ -395,6 +395,7 @@ impl App {
     /// far each zone is from UTC now, to the minute, and are drawn again
     /// when a zone's clocks go forward or back.
     pub fn set_now(&mut self, unix: i64) {
+        self.shade_second(unix);
         let minute = unix - unix.rem_euclid(60);
         if minute == self.state.now {
             return;

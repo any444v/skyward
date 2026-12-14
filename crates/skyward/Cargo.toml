@@ -22,6 +22,7 @@ skyward-info = { path = "../skyward-info" }
 skyward-install = { path = "../skyward-install" }
 skyward-sys = { path = "../skyward-sys" }
 skyward-lp = { path = "../skyward-lp" }
+sha2 = "0.10.9"
 
 [dev-dependencies]
 skyward-backup = { path = "../skyward-backup" }

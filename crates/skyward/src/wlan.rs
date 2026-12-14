@@ -362,7 +362,7 @@ impl Station {
         match self.start() {
             Ok(r) => {
                 // The phone's own address, as the driver came up with it.
-                self.device_mac.get_or_insert(r.mac);
+                self.state.device_mac = Some(*self.device_mac.get_or_insert(r.mac));
                 self.state.mac = Some(r.mac);
                 self.running = Some(r);
                 self.state.power = Power::On;

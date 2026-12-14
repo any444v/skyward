@@ -201,8 +201,14 @@ fn normal_max(max: u32) -> Result<u32> {
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
 }
 
+// The battery charges again as far below the level chosen as the pages say.
+const _: () = assert!(crate::charging::RESUME_BELOW == skyward_ui::app::CHARGE_RESUME);
+
 /// Leave recovery for the chosen target.
 fn power(target: Target) -> Result<()> {
+    // The system the phone goes to may not know the battery was held short
+    // of full.
+    crate::charging::release();
     skyward_sys::power(match target {
         Target::System => Power::System,
         Target::Recovery => Power::Recovery,
@@ -1411,6 +1417,14 @@ struct Pages<'a> {
     /// The battery's limit on its charge current, where fast charging can
     /// be turned off.
     charging: Option<crate::charging::Charging>,
+    /// The battery's switch that stops its charging at the level chosen.
+    stop: Option<crate::charging::Stop>,
+    /// The flashlight, where the phone has one.
+    torch: Option<crate::charging::Torch>,
+    /// The notification light, where the phone has one.
+    led: Option<crate::charging::Led>,
+    /// The file page's tools that take a while.
+    tools: crate::filetools::Tools,
     /// A sideload has the port, which goes back to rest once it ends.
     sideloading: bool,
     misc: PathBuf,
@@ -1690,6 +1704,12 @@ impl<'a> Pages<'a> {
         {
             skyward_sys::kmsg(&format!("fast charging did not go off: {e:#}"))?;
         }
+        let stop = crate::charging::Stop::find();
+        app.state.can_stop_charging = stop.is_some();
+        let torch = crate::charging::Torch::find();
+        app.state.torch = torch.as_ref().map(|_| false);
+        let led = crate::charging::Led::find();
+        app.state.led = led.as_ref().map(|_| 0);
         // The second system's work; the systems are read at once, for the home
         // page to name the one that starts, once a switch cut off before is
         // finished.
@@ -1742,6 +1762,10 @@ impl<'a> Pages<'a> {
             port_at,
             transfer,
             charging,
+            stop,
+            torch,
+            led,
+            tools: crate::filetools::Tools::new(),
             sideloading: false,
             misc: bcb::misc(),
             kept: request.work.lasts(),
@@ -2050,6 +2074,10 @@ impl<'a> Pages<'a> {
                         self.asked = None;
                     }
                     untaken(&mut self.unread.battery, "the battery", battery.as_ref().err())?;
+                    let battery = battery.map(|mut b| {
+                        self.keep_plugged(&mut b);
+                        b
+                    });
                     if let Ok(battery) = battery
                         && battery != self.info.battery
                     {
@@ -2066,7 +2094,11 @@ impl<'a> Pages<'a> {
                     if all.is_ok() {
                         self.app.came(Missing::Details);
                     }
-                    if let Ok(all) = *all
+                    let all = all.map(|mut all| {
+                        self.keep_plugged(&mut all.battery);
+                        all
+                    });
+                    if let Ok(all) = all
                         && at >= self.read_at
                         && all != self.info
                     {
@@ -2077,7 +2109,50 @@ impl<'a> Pages<'a> {
                 }
             }
         }
+        self.steer_charging(now);
+        for done in self.tools.done() {
+            match done {
+                crate::filetools::Done::Hash(path, sum) => self.app.file_hashed(path, sum),
+                crate::filetools::Done::Unzip(into, parent) => {
+                    self.app.unzipped(into, now);
+                    let shown = self.app.state.files.path.clone();
+                    if Path::new(&shown) == parent {
+                        list(&mut self.app, shown)?;
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// A battery held short of full stays plugged in for the pages while
+    /// its cable is in, though the charger may say it is offline: the
+    /// panel neither wakes nor shows the charging screen as charging stops
+    /// and goes on.
+    fn keep_plugged(&self, battery: &mut Option<skyward_info::Battery>) {
+        if let (Some(b), Some(stop)) = (battery.as_mut(), &self.stop)
+            && stop.held()
+            && !b.plugged
+            && stop.cable_in()
+        {
+            b.plugged = true;
+        }
+    }
+
+    /// Stop the battery charging at the level chosen, and let it go on a
+    /// few below it, or once none is chosen.
+    fn steer_charging(&mut self, now: u64) {
+        let Some(stop) = &mut self.stop else { return };
+        let (level, plugged) = self.info.battery.as_ref().map_or((0, false), |b| (b.level, b.plugged));
+        let wanted = stop.wanted(level, plugged, self.app.state.charge_stop);
+        if let Err(e) = stop.hold(wanted) {
+            self.app.report(&format!("{e:#}"), now);
+            return;
+        }
+        if self.app.state.charge_held != stop.held() {
+            self.app.state.charge_held = stop.held();
+            self.app.refresh();
+        }
     }
 
     /// Put the page on the panel where it changed, and light the panel,
@@ -3312,6 +3387,23 @@ impl Pages<'_> {
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
             Effect::Adb(on) => self.adb(on, now)?,
             Effect::WirelessAdb(on) => self.wireless_adb(on, now)?,
+            Effect::Torch(on) => {
+                if let Some(torch) = &self.torch
+                    && let Err(e) = torch.set(on)
+                {
+                    self.app.state.torch = Some(false);
+                    self.app.report(&format!("{e:#}"), now);
+                }
+            }
+            Effect::Hash(path) => self.tools.hash(path),
+            Effect::Unzip(path) => self.tools.unzip(path),
+            Effect::Led(colour) => {
+                if let Some(led) = &self.led
+                    && let Err(e) = led.set(colour)
+                {
+                    self.app.report(&format!("{e:#}"), now);
+                }
+            }
             Effect::FastCharging(on) => {
                 if let Some(charging) = &self.charging
                     && let Err(e) = charging.set(on)

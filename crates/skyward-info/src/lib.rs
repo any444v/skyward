@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
 
+pub mod hardware;
+pub use hardware::{Chip, ChipKind, Hardware, Panel};
+
 /// Version of this build, shown on the About page.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,6 +57,7 @@ pub struct DeviceInfo {
     pub slot: Option<Slot>,
     pub snapshot: SnapshotState,
     pub boot: Boot,
+    pub hardware: Hardware,
 }
 
 impl DeviceInfo {
@@ -81,6 +85,7 @@ impl DeviceInfo {
             slot: None,
             snapshot: SnapshotState::None,
             boot: Boot { unlocked: None, verified: None },
+            hardware: Default::default(),
         }
     }
 }
@@ -338,6 +343,7 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         slot: skyward_vab::current_slot()?,
         snapshot: skyward_vab::snapshot_state()?,
         boot: Boot { unlocked, verified },
+        hardware: hardware::read(hardware::userdata_disk().ok().as_deref())?,
     })
 }
 
@@ -551,12 +557,7 @@ fn micro_amp_hours(design: u64) -> u64 {
 /// holds whatever else its owner has made room for beside it, as the
 /// Redmi Note 6 Pro's postmarketOS partition.
 fn storage() -> Result<Storage> {
-    let link = Path::new(skyward_block::BY_NAME).join("userdata");
-    let dev = fs::canonicalize(&link).with_context(|| format!("resolve {}", link.display()))?;
-    let name = dev.file_name().ok_or_else(|| anyhow!("{} has no device name", dev.display()))?;
-    let part = fs::canonicalize(Path::new(SYS_BLOCK).join(name)).with_context(|| format!("resolve {}", dev.display()))?;
-    // A partition's folder is in its disk's, which says the disk's size.
-    let disk = if part.join("partition").exists() { part.parent().ok_or_else(|| anyhow!("{} has no disk", part.display()))?.to_path_buf() } else { part };
+    let disk = hardware::userdata_disk()?;
     let sectors: u64 = parse(&read(disk.join("size"))?, "block size")?;
     let data = Path::new("/data");
     let free = if is_mountpoint(data)? { Some(skyward_block::mount::space(data).context("read the room in /data")?.free) } else { None };
@@ -690,6 +691,7 @@ mod tests {
             slot: Some(Slot::B),
             snapshot: SnapshotState::Merging,
             boot: Boot { unlocked: Some(true), verified: Some("orange".into()) },
+            hardware: Default::default(),
         };
         let props = [("init.svc.logd".to_string(), "running".to_string()), ("ro.bootmode".to_string(), "recovery".to_string())];
         let report = info.report(&props);

@@ -735,6 +735,13 @@ fn mount_firmware(partition: &str) -> Result<()> {
         return Ok(());
     }
     let at = skyward_block::fstab::mount(partition)?;
+    // Some recoveries, as LineageOS's for the Redmi Note 6 Pro, have
+    // /firmware as a link to where the table mounts the partition: binding
+    // over it would stack a second mount on the first, which no update can
+    // then move aside.
+    if std::fs::canonicalize(shown).ok() == Some(std::fs::canonicalize(&at).with_context(|| format!("resolve {}", at.display()))?) {
+        return skyward_sys::kmsg(&format!("{partition} is mounted on {}, which {} leads to", at.display(), shown.display()));
+    }
     std::fs::create_dir_all(shown).with_context(|| format!("make {}", shown.display()))?;
     skyward_block::mount::bind(&at, shown)?;
     skyward_sys::kmsg(&format!("{partition} is mounted on {}, shown at {}", at.display(), shown.display()))

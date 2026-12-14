@@ -113,12 +113,13 @@ libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
 probe = "http://connectivitycheck.gstatic.com/generate_204"
 
-# The recovery partition holds postmarketOS's kernel, which the phone
-# starts with Vol+ and Power, and pmos holds its root: Android and Skyward
-# leave both as they are. Skyward is started from a computer with
-# `fastboot boot`, never flashed.
+# Skyward is written to the recovery partition, or started with
+# `fastboot boot`. A phone that dual-boots postmarketOS keeps its root in
+# pmos, a partition the stock layout does not have, and Skyward leaves it
+# as it is. Where recovery holds postmarketOS's kernel instead of Skyward,
+# add "recovery" here, and start Skyward only with `fastboot boot`.
 [partitions]
-foreign = ["recovery", "pmos"]
+foreign = ["pmos"]
 
 # The partitions a backup of the baseband and EFS takes: the baseband's
 # settings, with the IMEI, and the sensors' calibration.

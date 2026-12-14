@@ -753,7 +753,8 @@ mod tests {
         assert_eq!(cfg.device.codename, "tulip");
         assert!(!cfg.device.ab, "the Note 6 Pro has one boot and one recovery");
         assert!(cfg.modules.sources.is_empty() && cfg.modules.load.is_empty(), "its kernel has no modules");
-        assert!(cfg.partitions.is_foreign("recovery") && cfg.partitions.is_foreign("pmos"));
+        assert!(cfg.partitions.is_foreign("pmos"), "postmarketOS's root is never touched");
+        assert!(!cfg.partitions.is_foreign("recovery"), "Skyward is written to the recovery partition");
         assert!(!cfg.partitions.is_foreign("boot"));
         assert_eq!(cfg.device.kernel_args, ["androidboot.selinux=permissive"], "its vendor services run in the recovery's own domain");
         assert_eq!(cfg.display.cutout, Some(Cutout { left: 237, right: 843, bottom: 88 }), "its screen is cut around a notch");

@@ -38,10 +38,10 @@ Works on the phone:
   `is-userspace: yes`), and leaving it back to the recovery;
 - the reboot menu's System, Bootloader and Power off;
 - decrypting `/data` with the screen lock's PIN;
-- written to `recovery` with `fastboot flash recovery` (with `recovery` left
-  out of `foreign`): it starts with Vol+ and Power and from `adb reboot
-  recovery`; the reboot menu's Recovery and Fastboot, `adb reboot fastboot`
-  and `fastboot reboot recovery` all come back to it.
+- written to `recovery` with `fastboot flash recovery`: it starts with Vol+
+  and Power and from `adb reboot recovery`; the reboot menu's Recovery and
+  Fastboot, `adb reboot fastboot` and `fastboot reboot recovery` all come
+  back to it.
 
 Not tried yet: unlocking with a password or a pattern, restoring the
 system's or the data partition's parts of a backup, and EDL.
@@ -59,8 +59,8 @@ Known gaps:
   `addon.d` back after an install (`cp: short write: No space left on
   device`), and leave `50-lineage.sh` empty; any recovery hits this, and the
   build should keep some room in `system`.
-- Userspace fastboot lives in the recovery partition, which on the dual-boot
-  layout holds postmarketOS. The reboot menu's Fastboot is refused there and
+- Userspace fastboot lives in the recovery partition. Where that holds
+  postmarketOS (see Partition layouts), the reboot menu's Fastboot is refused and
   says why. **`adb reboot fastboot` is not**: Android 17's adbd runs
   `reboot fastboot` itself, and init writes `boot-recovery --fastboot` to
   misc and restarts into the recovery partition, so postmarketOS starts, and
@@ -142,25 +142,26 @@ fastboot boot target/skyward-tulip.img
 
 ## Partition layouts
 
-The device file is written for a phone that dual-boots with postmarketOS:
+The device file is for the stock layout, with Skyward written to `recovery`:
 
-- `recovery` holds postmarketOS's kernel (started with Vol+ and Power);
-- the partition that was `cust` was renamed `pmos` and holds postmarketOS's root;
-- super is built from `system` and `vendor` only.
+```sh
+fastboot flash recovery target/skyward-tulip.img
+```
 
-`[partitions] foreign = ["recovery", "pmos"]` tells Skyward to leave those two
-alone: no backup or restore of them. Skyward is only ever started with
-`fastboot boot` there, and is never written to `recovery`.
+Super's block devices are read from its metadata, so `system + vendor + cust`
+is found as well as `system + vendor`. The bootloader's `fastboot reboot
+recovery` only restarts the phone; start the recovery with Vol+ and Power, or
+`adb reboot recovery` from the system.
 
-**On the stock layout** (`cust` still there, nothing else in `recovery`) the
-image works the same: super's block devices are read from its metadata, so
-`system + vendor + cust` is found as well. To let backup and restore take
-`recovery` too, remove the `[partitions]` section, or the `recovery` entry from it.
-The image can then also be written with `fastboot flash recovery`. That was
-tried on the dual-boot phone, its postmarketOS kernel saved first and
-`recovery` taken out of `foreign` for the build. The bootloader's
-`fastboot reboot recovery` only restarts the phone there; use Vol+ and Power,
-or `adb reboot recovery` from the system.
+`[partitions] foreign = ["pmos"]` leaves alone the partition a phone that
+dual-boots postmarketOS keeps its root in (the one that was `cust`); the stock
+layout has none. The phone the port was made on is laid out that way, with
+super built from `system` and `vendor` only.
+
+**With postmarketOS's kernel in `recovery`** (started with Vol+ and Power),
+add `"recovery"` to `foreign` before building, and start Skyward only with
+`fastboot boot`: backup and restore then leave `recovery` alone, and the
+reboot menu's Fastboot, which would start postmarketOS, is refused.
 
 What the image needs from the installed system, whatever the layout:
 

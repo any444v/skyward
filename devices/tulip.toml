@@ -1,0 +1,130 @@
+[device]
+codename = "tulip"
+brand = "Redmi"
+model = "Redmi Note 6 Pro"
+# A phone without slots: one boot and one recovery partition, and its
+# logical partitions kept in system and vendor, with super's metadata at the
+# start of system (androidboot.super_partition=system).
+ab = false
+soc = { hans = "骁龙™ 636 移动平台", hant = "Snapdragon™ 636 行動平台", en = "Snapdragon™ 636 Mobile Platform" }
+# LineageOS names its build here, on the product partition.
+os_version_prop = "ro.lineage.display.version"
+# The stock recovery is LineageOS's, whose policy keeps the recovery's
+# domain enforcing: the kernel's loop worker may not read the bundles of the
+# installed system through a file the recovery opened, and the vendor's key
+# and credential services run in that domain too. Its userdebug init takes
+# this, as custom recoveries for the phone do.
+kernel_args = ["androidboot.selinux=permissive"]
+
+[display]
+width = 1080
+height = 2280
+density = 440
+diagonal = 6.26
+# rounded_corner_radius_top in LineageOS's FrameworksResOverlay for tulip.
+corner_radius = 96
+# The notch, from config_mainBuiltInDisplayCutout in the same overlay: 303
+# px either side of the middle, and 88 px down, as tall as its status bar.
+cutout = { left = 237, right = 843, bottom = 88 }
+
+# The kernel is built without module support: the touchscreen (Novatek
+# NT36xxx or FocalTech FT8719, by panel) and everything else are built in.
+[modules]
+sources = []
+load = []
+
+# The motor is an ERM on the PM660's haptics block, driven by qti-haptics,
+# which plays no samples, and whose waveforms (wf_0 to wf_5) the motor is
+# not felt to start on in the recovery, while a constant drive of 15 ms
+# already is. So the click and the ticks drive it at a constant level,
+# nothing is made for it, and it says no resonance. At half its drive a
+# click is not felt, at 0.6 it already is.
+[haptics]
+click_ms = 20
+tick_ms = 40
+strength = { lightest = 0.6, strongest = 1.0 }
+
+# The modem partition, which the phone mounts at /vendor/firmware_mnt: the
+# modem's firmware, and the WLAN's, which runs on the modem.
+[firmware]
+partition = "modem"
+
+# What the modem takes to come up and stay up, as the vendor's own init
+# starts it in class core: QRTR's name service, which the modem's QMI
+# services find each other through (without it the modem stops with a
+# fatal error soon after it boots), the security settings of the
+# interprocessor links, the modem's file system on modemst1, modemst2 and
+# fsg kept by rmt_storage as the phone's own system keeps it, tftp_server,
+# the protection domain mapper, and the peripheral manager, whose proxy
+# votes the modem up.
+# Those linked against the vendor's own libraries are given them, which
+# the recovery's linker does not look in, and the installed system's, where
+# the few they ask for that neither has are (libvndksupport).
+[[service]]
+path = "/vendor/bin/qrtr-ns"
+args = ["-f"]
+
+[[service]]
+path = "/vendor/bin/irsc_util"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+args = ["/vendor/etc/sec_config"]
+oneshot = true
+
+[[service]]
+path = "/vendor/bin/rmt_storage"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
+[[service]]
+path = "/vendor/bin/tftp_server"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
+[[service]]
+path = "/vendor/bin/pd-mapper"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
+[[service]]
+path = "/vendor/bin/pm-service"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
+[[service]]
+path = "/vendor/bin/pm-proxy"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
+[[service]]
+path = "/vendor/bin/cnss-daemon"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+args = ["-n", "-l"]
+
+# WLAN: the WCN3990, driven by qcacld built into the kernel over icnss; its
+# firmware runs on the modem. Writing ON to /dev/wlan loads the driver, as
+# the phone's Wi-Fi HAL does, once the modem has the WLAN's firmware ready,
+# and wlan0 appears. The settings are a link in the vendor partition's own
+# firmware folder; the MAC address is on persist, which only Android's own
+# system writes.
+[wlan]
+modules = []
+writes = [{ path = "/dev/wlan", value = "ON" }]
+firmware = [
+    { name = "wlan/qca_cld/wlan_mac.bin", partition = "persist", path = "wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connectivitycheck.gstatic.com/generate_204"
+
+# The recovery partition holds postmarketOS's kernel, which the phone
+# starts with Vol+ and Power, and pmos holds its root: Android and Skyward
+# leave both as they are. Skyward is started from a computer with
+# `fastboot boot`, never flashed.
+[partitions]
+foreign = ["recovery", "pmos"]
+
+# The partitions a backup of the baseband and EFS takes: the baseband's
+# settings, with the IMEI, and the sensors' calibration.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = ["vendor/tzstorage", "vendor/fpc", "vendor/goodix", "vendor/fpdata"]
+
+[wipe]
+logs = ["/data/vendor/ramdump", "/data/vendor/ssrdump", "/data/vendor/tombstones", "/data/vendor/wlan_logs"]

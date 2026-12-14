@@ -231,9 +231,21 @@ pub struct Haptics {
     /// driver plays the waveforms it keeps.
     #[serde(default)]
     pub click: Option<i16>,
+    /// How many milliseconds the click drives the motor at a constant level,
+    /// on phones whose motor the driver's waveforms are too short to start,
+    /// as an eccentric-mass motor's: the click is played so before a
+    /// waveform the driver keeps.
+    #[serde(default)]
+    pub click_ms: Option<u16>,
+    /// How many milliseconds the ticks of the screen going off drive the
+    /// motor at a constant level, on phones whose driver plays no samples.
+    #[serde(default)]
+    pub tick_ms: Option<u16>,
     /// The file the driver says the motor's resonant frequency in, in
-    /// tenths of a hertz whatever its label.
-    pub resonance: String,
+    /// tenths of a hertz whatever its label: what is made for the motor is
+    /// made at it. A phone whose click and ticks are both given needs none.
+    #[serde(default)]
+    pub resonance: Option<String>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on
@@ -306,6 +318,10 @@ pub struct Device {
     /// System property that carries the vendor OS version.
     #[serde(default = "default_os_version_prop")]
     pub os_version_prop: String,
+    /// Arguments added to the kernel's command line in the recovery image,
+    /// for a stock recovery whose image carries the command line itself.
+    #[serde(default)]
+    pub kernel_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -323,6 +339,19 @@ pub struct Display {
     /// sliding over another rounds its leading corners to it.
     #[serde(default)]
     pub corner_radius: u32,
+    /// The notch the screen is cut around at its top, on phones with one
+    /// rather than a hole: the status bar's marks keep to either side.
+    #[serde(default)]
+    pub cutout: Option<Cutout>,
+}
+
+/// A notch at the screen's top, in pixels from its top left corner: where
+/// it starts and ends across, and how far down it reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Cutout {
+    pub left: u32,
+    pub right: u32,
+    pub bottom: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -362,6 +391,19 @@ pub struct Partitions {
     /// them starts.
     #[serde(default)]
     pub mounted: Vec<String>,
+    /// Partitions that belong to another system on the phone, which
+    /// Skyward reads but never writes: on the Redmi Note 6 Pro, recovery,
+    /// which holds postmarketOS's kernel beside Android.
+    #[serde(default)]
+    pub foreign: Vec<String>,
+}
+
+impl Partitions {
+    /// Whether the partition `name`, of any slot, belongs to another system.
+    pub fn is_foreign(&self, name: &str) -> bool {
+        let base = name.strip_suffix("_a").or_else(|| name.strip_suffix("_b")).unwrap_or(name);
+        self.foreign.iter().any(|f| f == name || f == base)
+    }
 }
 
 /// A program from the phone's own partitions that the recovery keeps
@@ -551,6 +593,9 @@ impl DeviceConfig {
         for name in &cfg.partitions.mounted {
             ensure!(!name.is_empty() && !name.contains('/'), "[partitions] mounted: {name} is not a partition's name");
         }
+        for name in &cfg.partitions.foreign {
+            ensure!(!name.is_empty() && !name.contains('/'), "[partitions] foreign: {name} is not a partition's name");
+        }
         for s in cfg.services.iter().filter(|s| s.oneshot) {
             let waits = s.ready_property.is_some() || s.ready_service.is_some() || s.ready_hardware_service.is_some();
             ensure!(
@@ -574,8 +619,13 @@ impl DeviceConfig {
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
         if let Some(haptics) = &cfg.haptics {
-            let file = &haptics.resonance;
-            ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            match &haptics.resonance {
+                Some(file) => ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path"),
+                None => ensure!(
+                    (haptics.click.is_some() || haptics.click_ms.is_some()) && haptics.tick_ms.is_some(),
+                    "[haptics] names no resonance to make the click or the ticks at, and gives not both"
+                ),
+            }
             let Strength { lightest, strongest } = haptics.strength;
             ensure!(
                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
@@ -683,7 +733,7 @@ mod tests {
     fn ishtar_clicks_with_a_waveform_its_driver_keeps() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/ishtar.toml")).unwrap();
         let haptics = cfg.haptics.expect("the 13 Ultra has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (Some(0), "/sys/class/qcom-haptics/lra_frequency_hz"));
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (Some(0), Some("/sys/class/qcom-haptics/lra_frequency_hz")));
         assert_eq!(haptics.strength, Strength { lightest: 0.5, strongest: 1.0 });
         assert!(!haptics.scale_samples, "its strength is the magnitude its driver is given");
     }
@@ -692,9 +742,28 @@ mod tests {
     fn socrates_clicks_with_samples_made_as_strong_as_the_slider_says() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/socrates.toml")).unwrap();
         let haptics = cfg.haptics.expect("the K60 Pro has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (None, "/sys/class/qcom-haptics/lra_frequency_hz"));
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (None, Some("/sys/class/qcom-haptics/lra_frequency_hz")));
         assert_eq!(haptics.strength, Strength { lightest: 0.15, strongest: 1.0 });
         assert!(haptics.scale_samples, "its driver plays samples at two strengths alone");
+    }
+
+    #[test]
+    fn tulip_has_no_slots_and_leaves_postmarketos_alone() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/tulip.toml")).unwrap();
+        assert_eq!(cfg.device.codename, "tulip");
+        assert!(!cfg.device.ab, "the Note 6 Pro has one boot and one recovery");
+        assert!(cfg.modules.sources.is_empty() && cfg.modules.load.is_empty(), "its kernel has no modules");
+        assert!(cfg.partitions.is_foreign("recovery") && cfg.partitions.is_foreign("pmos"));
+        assert!(!cfg.partitions.is_foreign("boot"));
+        assert_eq!(cfg.device.kernel_args, ["androidboot.selinux=permissive"], "its vendor services run in the recovery's own domain");
+        assert_eq!(cfg.display.cutout, Some(Cutout { left: 237, right: 843, bottom: 88 }), "its screen is cut around a notch");
+        let haptics = cfg.haptics.expect("the Note 6 Pro has a motor");
+        assert_eq!((haptics.click_ms, haptics.tick_ms, haptics.resonance), (Some(20), Some(40), None), "its motor starts only on a constant drive");
+        let wlan = cfg.wlan.expect("the Note 6 Pro has a WLAN");
+        assert!(wlan.modules.is_empty(), "its driver is built into the kernel");
+        assert_eq!(wlan.writes, [Write { path: "/dev/wlan".into(), value: "ON".into() }]);
+        assert_eq!(cfg.firmware.map(|f| f.partition).as_deref(), Some("modem"), "the WLAN's firmware runs on the modem");
+        assert!(cfg.services.iter().any(|s| s.path == "/vendor/bin/qrtr-ns"), "the modem's services find each other through QRTR's name service");
     }
 
     #[test]
@@ -704,6 +773,9 @@ mod tests {
         assert!(with(&format!("{resonance}\n{strength}")).is_ok(), "a click made");
         assert!(with(&format!("click = 0\n{resonance}\n{strength}")).is_ok(), "a click kept");
         assert!(with(&format!("click = 0\n{strength}")).is_err(), "no motor's resonance to make the ticks at");
+        assert!(with(&format!("tick_ms = 40\n{strength}")).is_err(), "no motor's resonance to make the click at");
+        assert!(with(&format!("click = 0\ntick_ms = 40\n{strength}")).is_ok(), "both given, nothing to make");
+        assert!(with(&format!("click_ms = 20\ntick_ms = 40\n{strength}")).is_ok(), "both held, nothing to make");
         assert!(with(&format!("resonance = \"sys/f\"\n{strength}")).is_err(), "a file named from nowhere");
         assert!(with(resonance).is_err(), "a click without its strengths");
         for (lightest, strongest) in [(0.0, 0.5), (0.5, 0.5), (0.5, 0.25), (0.25, 1.5)] {
@@ -786,7 +858,7 @@ mod tests {
         assert_eq!(post_boot.args, ["/vendor/bin/init.kernel.post_boot.sh"]);
         assert_eq!(post_boot.libraries, ["/system/lib64", "/vendor/lib64"], "it loads the recovery's own libraries first");
         let haptics = cfg.haptics.expect("the 17 Ultra has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (None, "/sys/class/qcom-haptics/lra_frequency_hz"), "its click is made");
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (None, Some("/sys/class/qcom-haptics/lra_frequency_hz")), "its click is made");
         assert_eq!(haptics.strength, Strength { lightest: 0.25, strongest: 0.75 }, "past three quarters the motor rattles");
         assert_eq!(cfg.backup.efs, ["modemst1", "modemst2", "fsg", "fsc", "persist"]);
         assert!(cfg.backup.data_skipped.contains(&"vendor/goodix".to_string()));

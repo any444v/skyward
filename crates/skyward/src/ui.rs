@@ -2865,6 +2865,16 @@ impl Pages<'_> {
         match fx {
             // Leaving is the user's answer to whatever the request
             // still kept in misc asked.
+            // Userspace fastboot runs in the recovery partition: init asks
+            // for it by writing misc and restarting into that partition. On
+            // a phone whose recovery partition holds another system, that
+            // system would start instead, and every start after it, misc
+            // still asking; the phone stays where it is.
+            Effect::Reboot(Target::Fastboot) if cfg.partitions.is_foreign("recovery") => {
+                let why = "Userspace fastboot runs from the recovery partition, which holds another system on this phone; reboot to the bootloader for fastboot instead";
+                skyward_sys::kmsg(why)?;
+                self.app.report(why, now);
+            }
             Effect::Reboot(target) => {
                 self.done_with_request()?;
                 power(target)?

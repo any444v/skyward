@@ -481,6 +481,10 @@ impl App {
         }
         *now = drive;
         *folder = Folder::new("");
+        // A drive taken out is no longer one to format.
+        if now.is_none() {
+            self.state.wipe_drives.retain(|&p| p != place);
+        }
         self.refresh();
         let gone = !self.state.place_open(place) && self.state.restore.as_ref().is_some_and(|(e, _)| e.place == place);
         match self.screen() {

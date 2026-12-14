@@ -65,6 +65,8 @@ pub struct State {
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
+    /// The USB drive and the SD card the wipe page has chosen to format.
+    pub wipe_drives: Vec<Place>,
     /// Wiping internal storage leaves the backups kept in it.
     pub keep_backups: bool,
     /// What the factory reset page has chosen to leave of internal
@@ -305,6 +307,7 @@ impl Default for State {
             charge_limit: false,
             reboot: 0,
             wipe: [false; WIPES.len()],
+            wipe_drives: Vec::new(),
             keep_backups: true,
             reset_keep: None,
             keep_systems: true,

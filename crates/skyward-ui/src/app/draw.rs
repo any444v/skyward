@@ -206,6 +206,7 @@ impl App {
             self.compose_charging(out, f, info, charge, now);
         }
         out.dim(self.curtain.level(now));
+        self.draw_pointer(out);
     }
 
     /// The charging screen, `level` of the way over the page drawn on `out`.

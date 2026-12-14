@@ -497,6 +497,25 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_that_is_in_is_offered_and_formatted_beside_the_wipe() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Wipe, &f, &i);
+        let offered = |app: &mut App, place| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::WipeDrive(place));
+        assert!(!offered(&mut app, Place::UsbDrive));
+        app.set_drive(Place::UsbDrive, Some(UsbDrive::Shown));
+        app.state.sd_slot = true;
+        app.set_drive(Place::SdCard, Some(UsbDrive::Shown));
+        assert!(offered(&mut app, Place::UsbDrive) && offered(&mut app, Place::SdCard));
+        tap(&mut app, &f, &i, Action::WipeDrive(Place::SdCard));
+        tap(&mut app, &f, &i, Action::WipeItem(Wipe::Art));
+        assert_eq!(swipe(&mut app, &f, &i, Confirm::Wipe), vec![Effect::Wipe(vec![Wipe::Art]), Effect::WipeDrives(vec![Place::SdCard])]);
+        assert!(app.state.wipe_drives.is_empty(), "chosen afresh each time");
+        tap(&mut app, &f, &i, Action::WipeDrive(Place::UsbDrive));
+        app.set_drive(Place::UsbDrive, None);
+        assert!(app.state.wipe_drives.is_empty(), "a drive taken out is no longer chosen");
+    }
+
+    #[test]
     fn a_part_erased_tells_how_much_it_deleted() {
         let mut app = App::new(Screen::Home, W, H, PPD);
         app.reset_started(Keep::Storage, false, false, vec![Part::Apps, Part::Settings]);

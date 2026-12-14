@@ -124,6 +124,15 @@ impl App {
                 }
                 self.refresh();
             }
+            Action::WipeDrive(place) => {
+                match self.state.wipe_drives.iter().position(|&p| p == place) {
+                    Some(k) => {
+                        self.state.wipe_drives.remove(k);
+                    }
+                    None => self.state.wipe_drives.push(place),
+                }
+                self.refresh();
+            }
             Action::WipeItem(item) => {
                 let k = WIPES.iter().position(|&w| w == item).expect("the page offers only what it lists");
                 self.state.wipe[k] = !self.state.wipe[k];
@@ -880,9 +889,15 @@ impl App {
             }
             Confirm::Wipe => {
                 let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect();
-                match chosen.is_empty() {
-                    true => self.say(l.pick(texts::toast::CHOOSE_WIPE), now),
-                    false => fx.push(Effect::Wipe(chosen)),
+                let drives: Vec<Place> = std::mem::take(&mut self.state.wipe_drives);
+                if chosen.is_empty() && drives.is_empty() {
+                    self.say(l.pick(texts::toast::CHOOSE_WIPE), now);
+                }
+                if !chosen.is_empty() {
+                    fx.push(Effect::Wipe(chosen));
+                }
+                if !drives.is_empty() {
+                    fx.push(Effect::WipeDrives(drives));
                 }
             }
             Confirm::Install | Confirm::InstallWipe => {

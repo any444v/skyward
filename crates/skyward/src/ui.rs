@@ -1484,8 +1484,11 @@ struct Pages<'a> {
     seen: Option<String>,
     card: Option<Plugged>,
     card_seen: Option<String>,
-    /// The drive the filesystem page has work on, shown again once it ends.
-    drive_work: Option<Place>,
+    /// The drives the filesystem or wipe page has work on, shown again once
+    /// it ends.
+    drive_work: Vec<Place>,
+    /// The drives the wipe page chose to format, once its wipe has ended.
+    drives_after_wipe: Vec<Place>,
     /// What the pages are to be told of the drives besides what the looks
     /// for them find.
     drive_back: Vec<(Place, Option<UsbDrive>)>,
@@ -1775,7 +1778,8 @@ impl<'a> Pages<'a> {
             seen: None,
             card: None,
             card_seen: None,
-            drive_work: None,
+            drive_work: Vec::new(),
+            drives_after_wipe: Vec::new(),
             drive_back: Vec::new(),
             drive_at: Instant::now(),
         })
@@ -2396,6 +2400,13 @@ impl Pages<'_> {
                         self.closed.clear();
                     }
                     erased = true;
+                    // The drives chosen beside the wipe go next, once it
+                    // went well.
+                    let drives = std::mem::take(&mut self.drives_after_wipe);
+                    if done && !drives.is_empty() {
+                        self.eraser = None;
+                        self.wipe_drives(drives, now)?;
+                    }
                 }
             }
         }
@@ -2499,7 +2510,7 @@ impl Pages<'_> {
                     self.app.part_work_ended(done.map_err(part_stop), now);
                     parted = true;
                     // A drive worked on is shown again.
-                    if let Some(place) = self.drive_work.take() {
+                    for place in std::mem::take(&mut self.drive_work) {
                         let plugged = match place {
                             Place::SdCard => &mut self.card,
                             _ => &mut self.plugged,
@@ -2978,6 +2989,22 @@ impl Pages<'_> {
                 }
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
                 Incoming::Input(Event::Key(k, false)) => self.app.key_up(k, now),
+                Incoming::Input(Event::Pointer(at)) => {
+                    self.app.point(at, now);
+                    Vec::new()
+                }
+                Incoming::Input(Event::Wheel(notches)) => {
+                    self.app.wheel(notches, now);
+                    Vec::new()
+                }
+                Incoming::Input(Event::Board(key, down)) => {
+                    // A key lands on the page as it now stands, as a finger
+                    // does: whether the page types is told from it.
+                    if self.app.display_on() {
+                        self.app.frame(&self.fonts, &self.info);
+                    }
+                    self.app.board(key, down, now)
+                }
             };
             self.carry_out(effects, now)?;
         }
@@ -3025,6 +3052,7 @@ impl Pages<'_> {
             Effect::Dismiss => self.done_with_request()?,
             Effect::FactoryReset { keep, systems } => self.reset(keep, systems, now)?,
             Effect::Wipe(chosen) => self.wipe(chosen, now)?,
+            Effect::WipeDrives(places) => self.wipe_drives(places, now)?,
             Effect::MeasureWipe => self.measure_wipe()?,
             Effect::Install => self.installer.as_ref().context("no installer holds an update")?.install(),
             Effect::StartShell(folder) => self.start_shell(&folder, now)?,
@@ -3566,10 +3594,44 @@ impl Pages<'_> {
         };
         skyward_sys::kmsg(&format!("{kind:?} the filesystem of the {what} {}, as the filesystem page asked", p.drive.disk))?;
         p.told = UsbDrive::Unmounted;
-        self.drive_work = Some(place);
+        self.drive_work = vec![place];
         self.drive_back.push((place, Some(UsbDrive::Unmounted)));
         self.app.part_work_started(kind, false);
         self.part_worker = Some(partwork::Worker::start(task)?);
+        Ok(())
+    }
+
+    /// Format the drives of `places` chosen on the wipe page, each as the
+    /// filesystem it holds; after the wipe chosen beside them, where one
+    /// erases now.
+    fn wipe_drives(&mut self, places: Vec<Place>, now: u64) -> Result<()> {
+        if self.eraser.is_some() {
+            self.drives_after_wipe = places;
+            return Ok(());
+        }
+        if self.backuper.is_some() || self.part_worker.is_some() {
+            self.app.report("A backup, restore or other work may be using the drives; try again once it ends", now);
+            return Ok(());
+        }
+        let mut parts = Vec::new();
+        for place in places {
+            let plugged = match place {
+                Place::SdCard => &mut self.card,
+                _ => &mut self.plugged,
+            };
+            let Some(p) = plugged else { continue };
+            let (at, what) = drive_place(place);
+            skyward_sys::kmsg(&format!("format the {what} {}, as the wipe page asked", p.drive.disk))?;
+            parts.push(partwork::Part::Removable { device: p.drive.device(), at: at.into(), name: drive_name(place).into() });
+            p.told = UsbDrive::Unmounted;
+            self.drive_work.push(place);
+            self.drive_back.push((place, Some(UsbDrive::Unmounted)));
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        self.app.part_work_started(PartKind::Remake(String::new()), false);
+        self.part_worker = Some(partwork::Worker::start(partwork::Task::WipeDrives(parts))?);
         Ok(())
     }
 

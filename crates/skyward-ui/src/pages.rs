@@ -1726,6 +1726,19 @@ pub fn wipe(cx: &Ctx) -> Frame {
         out.extend(hits(&list.rows, &acts));
         y = list.bottom;
     }
+    // The USB drive and the SD card that are in, each formatted as the
+    // filesystem it holds.
+    let drives: Vec<Place> = [Place::UsbDrive, Place::SdCard].into_iter().filter(|&p| s.drive(p).is_some()).collect();
+    if !drives.is_empty() {
+        let below = widgets::section(&mut c, t, f, y, l.pick(texts::mount::REMOVABLE));
+        let rows: Vec<Row> = drives
+            .iter()
+            .map(|&p| Row::new(place_name(l, p)).subtitle(l.pick(texts::filesystems::ERASES_DRIVE)).trail(Trail::Check(s.wipe_drives.contains(&p))))
+            .collect();
+        let list = widgets::list(&mut c, t, f, below, &rows);
+        out.extend(hits(&list.rows, &drives.iter().map(|&p| Action::WipeDrive(p)).collect::<Vec<_>>()));
+        y = list.bottom;
+    }
     let mut y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wipe::FREES_NOTE));
     y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wipe::NOTE));
     if let (n @ 1.., bytes @ 1..) = s.wipe_chosen() {

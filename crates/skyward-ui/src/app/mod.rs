@@ -51,6 +51,7 @@ mod install;
 mod keys;
 mod manager;
 mod mount;
+mod pointer;
 mod nav;
 mod power;
 mod prefs;
@@ -78,6 +79,7 @@ pub use frame::*;
 pub use install::*;
 pub use manager::*;
 pub use mount::*;
+pub use pointer::*;
 pub use prefs::*;
 pub use reboot::*;
 pub use relabel::*;
@@ -278,6 +280,8 @@ pub enum Action {
     RebootTarget(usize),
     /// Choose or leave out what the wipe page erases.
     WipeItem(Wipe),
+    /// Choose the USB drive or the SD card on the wipe page, or not.
+    WipeDrive(Place),
     /// Choose what a factory reset leaves of internal storage.
     ResetKeep(Keep),
     /// A slider's track: touching or dragging it sets the slider's level.
@@ -607,6 +611,9 @@ pub enum Effect {
     /// Erase what the wipe page has chosen, telling how it goes with
     /// [`App::erase_at`], [`App::erase_progress`] and [`App::erase_ended`].
     Wipe(Vec<Wipe>),
+    /// Format the USB drive and the SD card listed, each as the filesystem
+    /// it holds, once any wipe asked for beside it has ended.
+    WipeDrives(Vec<Place>),
     /// Measure what each part of the data partition takes and tell which
     /// update holds a factory reset back, with [`App::wipe_measured`],
     /// [`App::wipe_others`], [`App::wipe_modules`] and
@@ -1288,6 +1295,8 @@ pub struct App {
     keys: bool,
     /// The button held down, and what holding it does.
     button: Option<(Key, Press)>,
+    /// Where a mouse's pointer is, while one is plugged in.
+    pointer: Option<(f32, f32)>,
     /// The first of the power key and volume down gone down, waiting for
     /// the other to take a screenshot, and when it went down.
     chord: Option<(Key, u64)>,
@@ -1463,6 +1472,7 @@ impl App {
             // out, so its page starts worked with the keys.
             keys: start == Screen::Fastboot,
             button: None,
+            pointer: None,
             chord: None,
             seek: None,
             knob: None,

@@ -1,9 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use evdev::raw_stream::RawDevice;
-use evdev::{AbsoluteAxisCode, EventSummary, InputEvent, KeyCode, PropType, SynchronizationCode};
+use evdev::{AbsoluteAxisCode, EventSummary, InputEvent, KeyCode, PropType, RelativeAxisCode, SynchronizationCode};
 use skyward_config::Write;
 use skyward_sys::sleep::Wakeful;
-use skyward_ui::app::{Key, Touch};
+use skyward_ui::app::{Board, Key, Touch, MOUSE_FINGER};
 use skyward_ui::slots::Slots;
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -17,6 +17,12 @@ pub enum Event {
     Touch(Touch, u64),
     /// A button going down, or coming back up.
     Key(Key, bool),
+    /// Where a mouse's pointer is now; none once the mouse is taken out.
+    Pointer(Option<(f32, f32)>),
+    /// A mouse's wheel turned this many notches up, or down below zero.
+    Wheel(i32),
+    /// A key of a keyboard going down (again, held), or coming back up.
+    Board(Board, bool),
 }
 
 /// Milliseconds on the monotonic clock, which the touch panel stamps its
@@ -158,6 +164,159 @@ impl Panel {
     }
 }
 
+/// How far the pointer goes for each count a mouse reports.
+const POINTER_SPEED: f32 = 1.6;
+
+/// A mouse: its pointer on the screen, and the left button as a finger
+/// there; the right button goes back.
+struct Mouse {
+    dev: RawDevice,
+    path: PathBuf,
+    at: (f32, f32),
+    pressed: bool,
+}
+
+impl Mouse {
+    fn read(&mut self, w: f32, h: f32, out: &mut Vec<Event>) -> io::Result<()> {
+        let events: Vec<InputEvent> = match self.dev.fetch_events() {
+            Ok(events) => events.collect(),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut moved = false;
+        for e in events {
+            match e.destructure() {
+                EventSummary::RelativeAxis(_, RelativeAxisCode::REL_X, v) => {
+                    self.at.0 = (self.at.0 + v as f32 * POINTER_SPEED).clamp(0.0, w - 1.0);
+                    moved = true;
+                }
+                EventSummary::RelativeAxis(_, RelativeAxisCode::REL_Y, v) => {
+                    self.at.1 = (self.at.1 + v as f32 * POINTER_SPEED).clamp(0.0, h - 1.0);
+                    moved = true;
+                }
+                EventSummary::RelativeAxis(_, RelativeAxisCode::REL_WHEEL, v) if v != 0 => out.push(Event::Wheel(v)),
+                EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) if std::mem::take(&mut moved) => {
+                    out.push(Event::Pointer(Some(self.at)));
+                    if self.pressed {
+                        out.push(Event::Touch(Touch::Move(MOUSE_FINGER, self.at.0, self.at.1), monotonic_ms()));
+                    }
+                }
+                EventSummary::Key(_, KeyCode::BTN_LEFT, v @ (0 | 1)) => {
+                    let down = v == 1;
+                    if down != self.pressed {
+                        self.pressed = down;
+                        let touch = if down { Touch::Down(MOUSE_FINGER, self.at.0, self.at.1) } else { Touch::Up(MOUSE_FINGER) };
+                        out.push(Event::Touch(touch, monotonic_ms()));
+                    }
+                }
+                EventSummary::Key(_, KeyCode::BTN_RIGHT, v @ (0 | 1)) => out.push(Event::Key(Key::Back, v == 1)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// What goes with the mouse as it is taken out: a button held lets go.
+    fn gone(&mut self, out: &mut Vec<Event>) {
+        if std::mem::take(&mut self.pressed) {
+            out.push(Event::Touch(Touch::Up(MOUSE_FINGER), monotonic_ms()));
+        }
+    }
+}
+
+/// A keyboard, with what its modifier keys hold.
+struct Keyboard {
+    dev: RawDevice,
+    path: PathBuf,
+    shift: bool,
+    ctrl: bool,
+    caps: bool,
+}
+
+impl Keyboard {
+    fn read(&mut self, out: &mut Vec<Event>) -> io::Result<()> {
+        let events: Vec<InputEvent> = match self.dev.fetch_events() {
+            Ok(events) => events.collect(),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for e in events {
+            let EventSummary::Key(_, code, value) = e.destructure() else { continue };
+            let down = value != 0;
+            match code {
+                KeyCode::KEY_LEFTSHIFT | KeyCode::KEY_RIGHTSHIFT => self.shift = down,
+                KeyCode::KEY_LEFTCTRL | KeyCode::KEY_RIGHTCTRL => self.ctrl = down,
+                KeyCode::KEY_CAPSLOCK if value == 1 => self.caps = !self.caps,
+                _ => {
+                    let Some(key) = board_key(code, self.shift, self.caps, self.ctrl) else { continue };
+                    // A key held types again as the kernel repeats it; the
+                    // keys that move the light time their own repeats.
+                    let repeats = matches!(key, Board::Char(_) | Board::Backspace);
+                    if value != 2 || repeats {
+                        out.push(Event::Board(key, down));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The key of a US keyboard `code` is, with Shift, Caps Lock and Ctrl as
+/// they stand.
+fn board_key(code: KeyCode, shift: bool, caps: bool, ctrl: bool) -> Option<Board> {
+    let key = match code {
+        KeyCode::KEY_BACKSPACE => Board::Backspace,
+        KeyCode::KEY_ENTER | KeyCode::KEY_KPENTER => Board::Enter,
+        KeyCode::KEY_TAB => Board::Tab,
+        KeyCode::KEY_ESC => Board::Esc,
+        KeyCode::KEY_UP => Board::Up,
+        KeyCode::KEY_DOWN => Board::Down,
+        KeyCode::KEY_LEFT => Board::Left,
+        KeyCode::KEY_RIGHT => Board::Right,
+        _ => {
+            let (plain, shifted) = board_chars(code)?;
+            let letter = plain.is_ascii_lowercase();
+            let c = match (letter, shift, caps) {
+                (true, s, c) if s != c => shifted,
+                (true, ..) => plain,
+                (false, true, _) => shifted,
+                (false, false, _) => plain,
+            };
+            return Some(if ctrl { Board::Ctrl(plain) } else { Board::Char(c) });
+        }
+    };
+    Some(key)
+}
+
+/// What a key of a US keyboard types, without Shift and with it.
+fn board_chars(code: KeyCode) -> Option<(char, char)> {
+    const LETTERS: [(KeyCode, char); 26] = [
+        (KeyCode::KEY_A, 'a'), (KeyCode::KEY_B, 'b'), (KeyCode::KEY_C, 'c'), (KeyCode::KEY_D, 'd'),
+        (KeyCode::KEY_E, 'e'), (KeyCode::KEY_F, 'f'), (KeyCode::KEY_G, 'g'), (KeyCode::KEY_H, 'h'),
+        (KeyCode::KEY_I, 'i'), (KeyCode::KEY_J, 'j'), (KeyCode::KEY_K, 'k'), (KeyCode::KEY_L, 'l'),
+        (KeyCode::KEY_M, 'm'), (KeyCode::KEY_N, 'n'), (KeyCode::KEY_O, 'o'), (KeyCode::KEY_P, 'p'),
+        (KeyCode::KEY_Q, 'q'), (KeyCode::KEY_R, 'r'), (KeyCode::KEY_S, 's'), (KeyCode::KEY_T, 't'),
+        (KeyCode::KEY_U, 'u'), (KeyCode::KEY_V, 'v'), (KeyCode::KEY_W, 'w'), (KeyCode::KEY_X, 'x'),
+        (KeyCode::KEY_Y, 'y'), (KeyCode::KEY_Z, 'z'),
+    ];
+    const OTHERS: [(KeyCode, char, char); 22] = [
+        (KeyCode::KEY_1, '1', '!'), (KeyCode::KEY_2, '2', '@'), (KeyCode::KEY_3, '3', '#'),
+        (KeyCode::KEY_4, '4', '$'), (KeyCode::KEY_5, '5', '%'), (KeyCode::KEY_6, '6', '^'),
+        (KeyCode::KEY_7, '7', '&'), (KeyCode::KEY_8, '8', '*'), (KeyCode::KEY_9, '9', '('),
+        (KeyCode::KEY_0, '0', ')'), (KeyCode::KEY_MINUS, '-', '_'), (KeyCode::KEY_EQUAL, '=', '+'),
+        (KeyCode::KEY_LEFTBRACE, '[', '{'), (KeyCode::KEY_RIGHTBRACE, ']', '}'),
+        (KeyCode::KEY_BACKSLASH, '\\', '|'), (KeyCode::KEY_SEMICOLON, ';', ':'),
+        (KeyCode::KEY_APOSTROPHE, '\'', '"'), (KeyCode::KEY_GRAVE, '`', '~'),
+        (KeyCode::KEY_COMMA, ',', '<'), (KeyCode::KEY_DOT, '.', '>'), (KeyCode::KEY_SLASH, '/', '?'),
+        (KeyCode::KEY_SPACE, ' ', ' '),
+    ];
+    if let Some(&(_, c)) = LETTERS.iter().find(|(k, _)| *k == code) {
+        return Some((c, c.to_ascii_uppercase()));
+    }
+    OTHERS.iter().find(|(k, ..)| *k == code).map(|&(_, plain, shifted)| (plain, shifted))
+}
+
 /// The touchscreen and the hardware buttons. /dev/input is watched, so a
 /// device that shows up later, such as a touch panel whose driver module
 /// loads after the UI starts, is picked up when it appears.
@@ -168,11 +327,15 @@ pub struct Inputs {
     wakeful: Wakeful,
     panel: Option<Panel>,
     buttons: Vec<(PathBuf, RawDevice)>,
+    mice: Vec<Mouse>,
+    keyboards: Vec<Keyboard>,
     seen: HashSet<PathBuf>,
     /// What the touchscreen is told each time its panel is taken in.
     touch_writes: Vec<Write>,
     w: f32,
     h: f32,
+    /// A mouse came in whose pointer is to be shown.
+    shown_pointer: bool,
 }
 
 impl Inputs {
@@ -195,10 +358,13 @@ impl Inputs {
             wakeful,
             panel: None,
             buttons: Vec::new(),
+            mice: Vec::new(),
+            keyboards: Vec::new(),
             seen: HashSet::new(),
             touch_writes,
             w: w as f32,
             h: h as f32,
+            shown_pointer: false,
         };
         inputs.scan()?;
         if inputs.panel.is_none() {
@@ -221,13 +387,31 @@ impl Inputs {
                 .supported_absolute_axes()
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
-            eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
+            let mouse = !direct
+                && dev.supported_relative_axes().is_some_and(|r| r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y))
+                && dev.supported_keys().is_some_and(|k| k.contains(KeyCode::BTN_LEFT));
+            let keyboard = dev.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_ENTER));
+            eprintln!(
+                "input {}: {:?} direct={direct} multitouch={mt} keys={keys} mouse={mouse} keyboard={keyboard}",
+                path.display(),
+                dev.name().unwrap_or("?")
+            );
             if direct && mt && self.panel.is_none() {
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.panel = Some(Panel::new(path, dev)?);
                 for w in &self.touch_writes {
                     fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
                     skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;
+                }
+            } else if mouse || keyboard {
+                set_nonblocking(dev.as_raw_fd()).context("make a USB input non-blocking")?;
+                self.wakeful.add(dev.as_raw_fd())?;
+                skyward_sys::kmsg(&format!("{:?} plugged in as a {}", dev.name().unwrap_or("?"), if mouse { "mouse" } else { "keyboard" }))?;
+                if mouse {
+                    self.mice.push(Mouse { dev, path, at: (self.w / 2.0, self.h / 2.0), pressed: false });
+                    self.shown_pointer = true;
+                } else {
+                    self.keyboards.push(Keyboard { dev, path, shift: false, ctrl: false, caps: false });
                 }
             } else if keys {
                 set_nonblocking(dev.as_raw_fd()).context("make buttons non-blocking")?;
@@ -287,7 +471,44 @@ impl Inputs {
                 Err(e) => return Err(e).context("read touch events"),
             }
         }
+        if std::mem::take(&mut self.shown_pointer)
+            && let Some(m) = self.mice.last()
+        {
+            out.push(Event::Pointer(Some(m.at)));
+        }
         let mut removed = Vec::new();
+        for (i, m) in self.mice.iter_mut().enumerate() {
+            match m.read(self.w, self.h, &mut out) {
+                Ok(()) => {}
+                Err(e) if gone(&e) => {
+                    eprintln!("input {}: removed", m.path.display());
+                    m.gone(&mut out);
+                    removed.push(i);
+                }
+                Err(e) => return Err(e).context("read mouse events"),
+            }
+        }
+        for i in removed.drain(..).rev() {
+            let m = self.mice.remove(i);
+            self.seen.remove(&m.path);
+            if self.mice.is_empty() {
+                out.push(Event::Pointer(None));
+            }
+        }
+        for (i, k) in self.keyboards.iter_mut().enumerate() {
+            match k.read(&mut out) {
+                Ok(()) => {}
+                Err(e) if gone(&e) => {
+                    eprintln!("input {}: removed", k.path.display());
+                    removed.push(i);
+                }
+                Err(e) => return Err(e).context("read keyboard events"),
+            }
+        }
+        for i in removed.drain(..).rev() {
+            let k = self.keyboards.remove(i);
+            self.seen.remove(&k.path);
+        }
         for (i, (path, b)) in self.buttons.iter_mut().enumerate() {
             match b.fetch_events() {
                 Ok(events) => {
@@ -314,5 +535,24 @@ impl Inputs {
             self.seen.remove(&path);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keyboard_types_as_shift_and_caps_lock_stand() {
+        assert_eq!(board_key(KeyCode::KEY_A, false, false, false), Some(Board::Char('a')));
+        assert_eq!(board_key(KeyCode::KEY_A, true, false, false), Some(Board::Char('A')));
+        assert_eq!(board_key(KeyCode::KEY_A, false, true, false), Some(Board::Char('A')));
+        assert_eq!(board_key(KeyCode::KEY_A, true, true, false), Some(Board::Char('a')));
+        assert_eq!(board_key(KeyCode::KEY_1, false, true, false), Some(Board::Char('1')), "Caps Lock leaves digits be");
+        assert_eq!(board_key(KeyCode::KEY_1, true, false, false), Some(Board::Char('!')));
+        assert_eq!(board_key(KeyCode::KEY_APOSTROPHE, true, false, false), Some(Board::Char('"')));
+        assert_eq!(board_key(KeyCode::KEY_C, false, false, true), Some(Board::Ctrl('c')));
+        assert_eq!(board_key(KeyCode::KEY_ENTER, false, false, false), Some(Board::Enter));
+        assert_eq!(board_key(KeyCode::KEY_F1, false, false, false), None);
     }
 }

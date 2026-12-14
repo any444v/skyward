@@ -41,6 +41,9 @@ pub enum Task {
     Repair(Part),
     /// Make a partition's filesystem afresh as this one.
     Remake(Part, String),
+    /// Format each USB drive or SD card as the filesystem it holds, or
+    /// exFAT where it holds none known.
+    WipeDrives(Vec<Part>),
 }
 
 /// A partition the filesystem page works on.
@@ -107,6 +110,7 @@ impl Worker {
                 Task::Unshare { slot } => unshare(slot, &mut tell),
                 Task::Repair(part) => repair(part, &mut tell),
                 Task::Remake(part, filesystem) => remake(part, &filesystem, &mut tell),
+                Task::WipeDrives(parts) => wipe_drives(parts, &mut tell),
             };
             tell(Event::Done(done));
         })?;
@@ -296,6 +300,25 @@ fn remake(part: Part, filesystem: &str, tell: &mut dyn FnMut(Event)) -> Result<(
         Err(e) => Item::Failed(said(&e)),
     };
     tell(Event::Ended(0, item, String::new()));
+    Ok(())
+}
+
+/// Format each drive in turn as the filesystem it holds, one the recovery
+/// makes, or exFAT otherwise.
+fn wipe_drives(parts: Vec<Part>, tell: &mut dyn FnMut(Event)) -> Result<(), Stop> {
+    tell(Event::Listed(parts.iter().map(name).collect()));
+    for (k, part) in parts.iter().enumerate() {
+        tell(Event::At(k));
+        let made = reach(part, |device| {
+            let held = probe::filesystem(device)?.filter(|fs| erase::REMOVABLE.contains(&fs.as_str()));
+            erase::make_removable(device, held.as_deref().unwrap_or("exfat"))
+        });
+        let item = match made {
+            Ok(()) => Item::Made,
+            Err(e) => Item::Failed(said(&e)),
+        };
+        tell(Event::Ended(k, item, String::new()));
+    }
     Ok(())
 }
 

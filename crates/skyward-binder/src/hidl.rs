@@ -33,6 +33,22 @@ const FRAME_BYTES: usize = 16;
 /// What the driver copies for an address is rounded up to a whole word.
 const WORD: u64 = 8;
 
+/// A structure to write: its fixed part, and each run of bytes inside it
+/// with where its frame sits in the fixed part.
+pub type Structure = (Vec<u8>, Vec<(usize, Vec<u8>)>);
+
+/// A structure read back: its fixed part and the runs inside it.
+pub type ReadStructure<'a> = (&'a [u8], Vec<&'a [u8]>);
+
+/// A frame as the phone's own libraries hold one: where `count` things
+/// are, and that whoever reads it does not free them.
+fn frame(at: u64, count: usize) -> [u8; FRAME_BYTES] {
+    let mut frame = [0; FRAME_BYTES];
+    frame[0..8].copy_from_slice(&at.to_le_bytes());
+    frame[8..12].copy_from_slice(&(count as u32).to_le_bytes());
+    frame
+}
+
 /// A call being written. What the addresses point at is kept here too, so
 /// it stays where it is until the driver has read it.
 #[derive(Default)]
@@ -81,8 +97,8 @@ impl Message {
     }
 
     /// Hold on to bytes the driver will read, and say where they are.
-    fn keep(&mut self, bytes: Vec<u8>) -> u64 {
-        let bytes = bytes.into_boxed_slice();
+    fn keep(&mut self, bytes: impl Into<Box<[u8]>>) -> u64 {
+        let bytes: Box<[u8]> = bytes.into();
         let at = bytes.as_ptr() as u64;
         self.held.push(bytes);
         at
@@ -90,30 +106,54 @@ impl Message {
 
     /// The pair of addresses a run of bytes is written as: the frame, and
     /// then the bytes it points at.
-    fn framed(&mut self, at: u64, count: usize, length: usize) {
-        let mut frame = Vec::with_capacity(FRAME_BYTES);
-        frame.extend_from_slice(&at.to_le_bytes());
-        frame.extend_from_slice(&(count as u32).to_le_bytes());
-        // Whoever reads the frame does not free what it points at.
-        frame.extend_from_slice(&[0; 4]);
-        let frame_at = self.keep(frame);
+    fn framed(&mut self, at: u64, count: usize, length: usize) -> usize {
+        let frame_at = self.keep(frame(at, count));
         let parent = self.address(frame_at, FRAME_BYTES, None);
-        self.address(at, length, Some(parent));
+        self.address(at, length, Some((parent, 0)))
+    }
+
+    /// A run of structures of `size` bytes each, every one with runs of
+    /// bytes of its own inside it: each element is its fixed part and, for
+    /// each run it holds, where in the fixed part the run's frame sits and
+    /// the bytes. The frame, then the structures, then each run in turn,
+    /// as the phone's own libraries write them.
+    pub fn structs(&mut self, size: usize, elements: Vec<Structure>) {
+        let count = elements.len();
+        let mut flat = Vec::with_capacity(size * count);
+        let mut runs = Vec::new();
+        for (i, (mut fixed, inside)) in elements.into_iter().enumerate() {
+            assert_eq!(fixed.len(), size, "every structure is {size} bytes");
+            for (offset, bytes) in inside {
+                let length = bytes.len();
+                let at = self.keep(bytes);
+                fixed[offset..offset + FRAME_BYTES].copy_from_slice(&frame(at, length));
+                runs.push((i * size + offset, at, length));
+            }
+            flat.extend_from_slice(&fixed);
+        }
+        let length = flat.len();
+        let at = self.keep(flat);
+        let structures = self.framed(at, count, length);
+        for (offset, at, length) in runs {
+            self.address(at, length, Some((structures, offset as u64)));
+        }
     }
 
     /// Write an address among the values and say where it sits, which is
     /// how the driver finds it. The answer is which address this is, for
     /// the one pointing inside it to name.
-    fn address(&mut self, at: u64, length: usize, inside: Option<usize>) -> usize {
+    /// `inside` is the address this one's bytes sit in and where in it the
+    /// address of them is to be written.
+    fn address(&mut self, at: u64, length: usize, inside: Option<(usize, u64)>) -> usize {
         let which = self.addresses.len();
         self.addresses.push(self.data.len() as u64);
         self.data.extend_from_slice(&ADDRESS.to_le_bytes());
         self.data.extend_from_slice(&inside.map_or(0, |_| INSIDE_ANOTHER).to_le_bytes());
         self.data.extend_from_slice(&at.to_le_bytes());
         self.data.extend_from_slice(&(length as u64).to_le_bytes());
-        self.data.extend_from_slice(&(inside.unwrap_or(0) as u64).to_le_bytes());
-        // The address inside the frame is the frame's first field.
-        self.data.extend_from_slice(&0u64.to_le_bytes());
+        let (parent, offset) = inside.unwrap_or((0, 0));
+        self.data.extend_from_slice(&(parent as u64).to_le_bytes());
+        self.data.extend_from_slice(&offset.to_le_bytes());
         self.pointed += (length as u64).next_multiple_of(WORD);
         which
     }
@@ -181,6 +221,69 @@ impl<'a> Answer<'a> {
             bail!("the service left out something the call asked for");
         }
         Ok(unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) })
+    }
+
+    /// The bytes an address in the reply points at, where a run with
+    /// nothing in it may point nowhere.
+    pub fn pointed_any(&mut self) -> Result<&'a [u8]> {
+        let raw = self.take(ADDRESS_BYTES)?;
+        let kind = u32::from_le_bytes(raw[0..4].try_into().expect("four bytes"));
+        if kind != ADDRESS {
+            bail!("the reply holds {kind:#x} where an address was expected");
+        }
+        let at = u64::from_le_bytes(raw[8..16].try_into().expect("eight bytes"));
+        let length = u64::from_le_bytes(raw[16..24].try_into().expect("eight bytes"));
+        match (at, length) {
+            (_, 0) => Ok(&[]),
+            (0, _) => bail!("the reply points nowhere for {length} bytes"),
+            _ => Ok(unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) }),
+        }
+    }
+
+    pub fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+    }
+
+    pub fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes")))
+    }
+
+    /// A run of bytes: its frame, then the bytes.
+    pub fn bytes(&mut self) -> Result<&'a [u8]> {
+        let frame = self.pointed_any()?;
+        if frame.len() < FRAME_BYTES {
+            bail!("the reply holds a frame of {} bytes", frame.len());
+        }
+        self.pointed_any()
+    }
+
+    /// A run of structures of `size` bytes each, every one holding runs of
+    /// bytes at `inside`: each structure's fixed part and its runs.
+    pub fn structs(&mut self, size: usize, inside: &[usize]) -> Result<Vec<ReadStructure<'a>>> {
+        let frame = self.pointed_any()?;
+        if frame.len() < FRAME_BYTES {
+            bail!("the reply holds a frame of {} bytes", frame.len());
+        }
+        let count = u32::from_le_bytes(frame[8..12].try_into().expect("four bytes")) as usize;
+        self.structs_counted(size, count, inside)
+    }
+
+    /// The structures of a run whose frame sits inside something read
+    /// already, which said there are `count` of them.
+    pub fn structs_counted(&mut self, size: usize, count: usize, inside: &[usize]) -> Result<Vec<ReadStructure<'a>>> {
+        let flat = self.pointed_any()?;
+        if flat.len() != size * count {
+            bail!("the reply holds {} bytes for {count} structures of {size}", flat.len());
+        }
+        let mut out = Vec::with_capacity(count);
+        for fixed in flat.chunks_exact(size) {
+            let mut runs = Vec::with_capacity(inside.len());
+            for _ in inside {
+                runs.push(self.pointed_any()?);
+            }
+            out.push((fixed, runs));
+        }
+        Ok(out)
     }
 
     /// Text the far side wrote as its own value rather than as a frame.
@@ -275,7 +378,6 @@ mod tests {
                 let inside = u64::from_le_bytes(raw[24..32].try_into().unwrap());
                 let bytes = unsafe { std::slice::from_raw_parts(points as *const u8, length) }.to_vec();
                 assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), ADDRESS);
-                assert_eq!(u64::from_le_bytes(raw[32..40].try_into().unwrap()), 0);
                 (flags, inside, bytes)
             })
             .collect()
@@ -332,6 +434,23 @@ mod tests {
         let in_frame = u64::from_le_bytes(parts[0].2[0..8].try_into().unwrap());
         let raw = &m.data[m.addresses[1] as usize..];
         assert_eq!(in_frame, u64::from_le_bytes(raw[8..16].try_into().unwrap()));
+    }
+
+    #[test]
+    fn structures_carry_their_own_runs_each_pointed_at_from_inside_them() {
+        let mut m = Message::call("a.b@1.0::IC");
+        m.structs(32, vec![(vec![1; 32], vec![(16, vec![7, 8])]), (vec![2; 32], vec![(16, Vec::new())])]);
+        let parts = written(&m);
+        assert_eq!(parts.len(), 4, "the frame, the structures, and a run for each");
+        assert_eq!(u32::from_le_bytes(parts[0].2[8..12].try_into().unwrap()), 2, "two structures");
+        assert_eq!((parts[1].0, parts[1].1, parts[1].2.len()), (INSIDE_ANOTHER, 0, 64), "the structures sit in the frame");
+        assert_eq!((parts[2].1, parts[2].2.clone()), (1, vec![7, 8]), "the first run sits in the structures");
+        assert_eq!((parts[3].1, parts[3].2.len()), (1, 0), "and so does the empty one");
+        let offsets: Vec<u64> = m.addresses.iter().map(|at| u64::from_le_bytes(m.data[*at as usize + 32..*at as usize + 40].try_into().unwrap())).collect();
+        assert_eq!(offsets, [0, 0, 16, 48], "each run is written where its frame is in its structure");
+        let first = &parts[1].2;
+        assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 2, "a structure's frame counts its run");
+        assert_eq!(&first[..16], &[1; 16], "the rest of a structure is as given");
     }
 
     #[test]

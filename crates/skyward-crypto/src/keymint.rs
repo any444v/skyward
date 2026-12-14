@@ -1,3 +1,4 @@
+use crate::keymaster3::Keymaster3;
 use crate::token::Token;
 use anyhow::{Context, Result};
 use skyward_binder::driver::{Binder, Handle};
@@ -120,21 +121,63 @@ pub struct Hardware {
     pub author: String,
 }
 
-/// The phone's key service, as this program talks to it.
+/// The phone's key service, as this program talks to it: KeyMint, or on a
+/// phone made before it, Keymaster 3.0.
 pub struct KeyMint<'a> {
-    device: Handle<'a>,
+    device: Device<'a>,
+}
+
+enum Device<'a> {
+    Newer(Handle<'a>),
+    Older(Keymaster3<'static>),
+}
+
+/// The hardware driver an older key service is reached over, opened once
+/// for as long as the recovery runs: the key service is asked through it
+/// again and again, and a share of it is held all the while.
+static HARDWARE: std::sync::OnceLock<Binder> = std::sync::OnceLock::new();
+
+fn hardware_driver() -> Result<&'static Binder> {
+    if let Some(binder) = HARDWARE.get() {
+        return Ok(binder);
+    }
+    let opened = Binder::hardware()?;
+    Ok(HARDWARE.get_or_init(|| opened))
 }
 
 impl<'a> KeyMint<'a> {
-    /// Reach the running key service, or say that none is.
+    /// Reach the running key service, or say that none is. Where no
+    /// KeyMint has registered, a phone made before it is asked for its
+    /// Keymaster 3.0, where its hardware driver is there.
     pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
-        let device = service::find(binder, SERVICE)?
-            .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
-        Ok(KeyMint { device })
+        if let Some(device) = service::find(binder, SERVICE)? {
+            return Ok(KeyMint { device: Device::Newer(device) });
+        }
+        if let Ok(hardware) = hardware_driver()
+            && let Some(older) = Keymaster3::find(hardware)?
+        {
+            return Ok(KeyMint { device: Device::Older(older) });
+        }
+        anyhow::bail!("{SERVICE} is not running; the phone's key service has to be started first")
+    }
+
+    /// The newer kind's own object; every method that reaches here has
+    /// answered for the older kind already.
+    fn newer(&self) -> &Handle<'a> {
+        match &self.device {
+            Device::Newer(device) => device,
+            Device::Older(_) => unreachable!("the older key service is answered before this"),
+        }
     }
 
     pub fn hardware(&self) -> Result<Hardware> {
-        let reply = self.device.transact(GET_HARDWARE_INFO, &Parcel::call(DEVICE)).context("ask the key service about itself")?;
+        if let Device::Older(older) = &self.device {
+            let features = older.features()?;
+            // Keymaster 3.0 runs in the phone's trusted environment where
+            // it says it is secure, the first security level above none.
+            return Ok(Hardware { version: 3, security_level: i32::from(features.secure), name: features.name, author: features.author });
+        }
+        let reply = self.newer().transact(GET_HARDWARE_INFO, &Parcel::call(DEVICE)).context("ask the key service about itself")?;
         let mut read = reply.read();
         status::ok(&mut read).context("ask the key service about itself")?;
         let end = read.structure()?;
@@ -153,6 +196,9 @@ impl<'a> KeyMint<'a> {
     /// secure world: what comes back is wrapped again, for the hardware to
     /// unwrap as it reads and writes.
     pub fn ephemeral_storage_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        if let Device::Older(_) = &self.device {
+            anyhow::bail!("Keymaster 3.0 makes no keys for the storage hardware, and the phone's table asks for one");
+        }
         match self.convert(key) {
             Err(e) if status::refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
                 // As with a key that decrypts, the key is renewed for the
@@ -169,7 +215,7 @@ impl<'a> KeyMint<'a> {
     fn convert(&self, key: &[u8]) -> Result<Vec<u8>> {
         let mut call = Parcel::call(DEVICE);
         call.blob(key);
-        let reply = self.device.transact(CONVERT_STORAGE_KEY, &call).context("make a storage key for this start")?;
+        let reply = self.newer().transact(CONVERT_STORAGE_KEY, &call).context("make a storage key for this start")?;
         let mut read = reply.read();
         status::ok(&mut read).context("make a storage key for this start")?;
         read.blob().context("read the storage key")
@@ -178,11 +224,14 @@ impl<'a> KeyMint<'a> {
     /// What the key service says a key may be used for: each entry is a tag
     /// and the number or length that came with it.
     pub fn authorizations(&self, key_blob: &[u8], app_id: &[u8]) -> Result<Vec<(i32, i64)>> {
+        if let Device::Older(older) = &self.device {
+            return older.authorizations(key_blob, app_id);
+        }
         let mut call = Parcel::call(DEVICE);
         call.blob(key_blob);
         call.blob(app_id);
         call.blob(&[]);
-        let reply = self.device.transact(GET_KEY_CHARACTERISTICS, &call).context("ask what the key may be used for")?;
+        let reply = self.newer().transact(GET_KEY_CHARACTERISTICS, &call).context("ask what the key may be used for")?;
         let mut read = reply.read();
         status::ok(&mut read).context("ask what the key may be used for")?;
         let mut out = Vec::new();
@@ -213,6 +262,9 @@ impl<'a> KeyMint<'a> {
     /// something that looks like a key. A key guarded by a screen lock
     /// takes the note the secure world wrote when it was answered.
     pub fn gcm_decrypt(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], body: &[u8], note: Option<&Token>) -> Result<Vec<u8>> {
+        if let Device::Older(older) = &self.device {
+            return older.gcm_decrypt(key_blob, app_id, nonce, body, note);
+        }
         let operation = match self.begin(key_blob, app_id, nonce, note) {
             Ok(operation) => operation,
             Err(e) if status::refused_with(&e) == Some(KEY_REQUIRES_UPGRADE) => {
@@ -269,7 +321,7 @@ impl<'a> KeyMint<'a> {
 
         // The decryption the service opens outlives the reply that named
         // it, so take a share of it before the reply's room goes back.
-        let reply = self.device.transact(BEGIN, &call).context("start a decryption")?;
+        let reply = self.newer().transact(BEGIN, &call).context("start a decryption")?;
         let mut read = reply.read();
         status::ok(&mut read).context("start a decryption")?;
         read.structure().context("read what the key service answered")?;
@@ -292,7 +344,7 @@ impl<'a> KeyMint<'a> {
         let mut call = Parcel::call(DEVICE);
         call.blob(key_blob);
         params(&mut call);
-        let reply = self.device.transact(UPGRADE_KEY, &call).context("renew the key")?;
+        let reply = self.newer().transact(UPGRADE_KEY, &call).context("renew the key")?;
         let mut read = reply.read();
         status::ok(&mut read).context("renew the key")?;
         read.blob().context("read the renewed key")
@@ -333,6 +385,9 @@ impl<'a> KeyMint<'a> {
     /// unwrap, as one made under another build or bound to something not
     /// given back to it is, apart from one that merely decrypts to nothing.
     pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
+        if let Device::Older(older) = &self.device {
+            return older.usable(key_blob, app_id);
+        }
         let operation = self.begin(key_blob, app_id, &[0; NONCE_BYTES], None)?;
         self.abort(&operation)
     }

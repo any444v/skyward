@@ -65,6 +65,22 @@ impl Token {
     }
 }
 
+impl Token {
+    /// The note as the secure world wrote it, for a key service of the
+    /// older kind, which takes it whole among a call's parameters.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(BYTES);
+        raw.push(LATEST);
+        raw.extend_from_slice(&self.challenge.to_le_bytes());
+        raw.extend_from_slice(&self.user.to_le_bytes());
+        raw.extend_from_slice(&self.authenticator.to_le_bytes());
+        raw.extend_from_slice(&self.kind.to_be_bytes());
+        raw.extend_from_slice(&self.when.to_be_bytes());
+        raw.extend_from_slice(&self.mac);
+        raw
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +94,12 @@ mod tests {
         raw.extend_from_slice(&1_700_000_000i64.to_be_bytes());
         raw.extend_from_slice(&[0xAB; MAC_BYTES]);
         raw
+    }
+
+    #[test]
+    fn a_note_read_is_written_back_as_it_was() {
+        let raw = note();
+        assert_eq!(Token::of(&raw).unwrap().to_bytes(), raw);
     }
 
     #[test]

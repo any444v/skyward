@@ -1,0 +1,133 @@
+# Redmi Note 6 Pro (`tulip`)
+
+Notes on the port to the Redmi Note 6 Pro: what the phone needs that the other
+devices do not, what has been tried on it, and what to keep in mind before
+starting Skyward on it. The device file is [`tulip.toml`](tulip.toml).
+
+## Status
+
+Tried on the phone with an unofficial LineageOS 24 build (Android 17,
+`24-20261212-UNOFFICIAL-tulip`) installed.
+
+Works on the phone:
+
+- the screen, through the framebuffer device, and the touchscreen;
+- decrypting `/data` (file-based encryption) through Keymaster 3.0, from the
+  screen and from the command line;
+- MTP: the internal storage shows up once `/data` is open, and files copied
+  both ways match;
+- adb, and adbd coming back after the port switches to `mtp,adb`;
+- Wi-Fi: scanning, joining, DHCP and the internet check;
+- vibration: the click, the ticks and the strength slider;
+- the status bar beside the notch, and the About page (storage, battery,
+  verified boot).
+
+Not tried yet: installing a package, sideload, backup and restore, wipe,
+unlocking with a PIN or password, the screenshot from the screen, and the reboot
+menu's targets.
+
+Known gaps:
+
+- `skyward capture` needs DRM and fails on this kernel; read
+  `/dev/graphics/fb0` instead (1088 px stride, two frames high).
+- `wlan_mac.bin` is not on `persist` on the phone it was tried on, so the WLAN
+  driver uses its own default MAC address.
+- The battery driver reports one charge cycle; that is what the kernel says.
+
+## What is different about the phone
+
+- **No slots, header version 0.** `boot` and `recovery` are single partitions,
+  and the recovery image carries its own kernel command line with the DTB
+  appended to the kernel. `skyward-pack` reads and writes images with header
+  versions 0 to 2 and adds `kernel_args` from the device file to the command line.
+- **Retrofit dynamic partitions.** There is no `super` partition: the ROM's
+  logical partitions live in `system` and `vendor` (and `cust` on the stock
+  layout), with the metadata at the start of `system`. The image's command line
+  says so with `androidboot.super_partition=system`; Skyward follows it and
+  reads the names of super's block devices from the metadata.
+- **`/metadata` is on `logdump`**, as the recovery's own fstab says.
+- **No KMS.** The MDSS display driver of the SDM660 family has only fbdev, so
+  Skyward draws into `/dev/graphics/fb0` and pans between two frames. The
+  backlight is the LED `lcd-backlight` under `/sys/class/leds`.
+- **Keymaster 3.0 over HIDL** instead of KeyMint; the vendor's service runs from
+  the installed system's `vendor`.
+- **SELinux is permissive** in the recovery (`androidboot.selinux=permissive`):
+  LineageOS's policy keeps the recovery enforcing, and the loop driver and the
+  vendor's key services are refused there.
+- **ERM vibration motor.** The waveforms qti-haptics keeps do not move the motor
+  noticeably, so the click and ticks are a constant drive (`click_ms`,
+  `tick_ms`), with the lightest strength at 0.6 of the full drive.
+- **Notch.** The status bar keeps clear of the cutout given in the device file,
+  taken from LineageOS's `config_mainBuiltInDisplayCutout`.
+- **Modem and Wi-Fi.** The WLAN firmware runs on the modem, so the recovery
+  starts the modem's own services (`qrtr-ns`, `rmt_storage`, `tftp_server`,
+  `pd-mapper`, `pm-service`, `pm-proxy`, `cnss-daemon`) before writing `ON` to
+  `/dev/wlan`. The vendor binaries need `libvndksupport.so` from the installed
+  system, and `wpa_supplicant` hangs in binder unless the recovery's own
+  `/system/lib64` comes first in its library path.
+
+## Building the image
+
+There is no Xiaomi full package for this phone that has a suitable recovery
+(the last MIUI is Android 9 without dynamic partitions), so `skyward-pack stock`
+is not used. The base is the `recovery.img` of a LineageOS build for tulip;
+the one tried was built from
+[any444v/device_xiaomi_tulip](https://github.com/any444v/device_xiaomi_tulip)
+(`lineage-24.0`), SHA-256
+`69d0bb8cb417e7811d235f5c5d282229eddcf96d94ff833935444b113ad12d9f`.
+Put it at `target/stock/tulip/recovery.img` and pack as for any other phone:
+
+```sh
+target/release/skyward-pack recovery \
+  --stock target/stock/tulip/recovery.img \
+  --binary target/aarch64-linux-android/release/skyward \
+  --system-init target/system-init/aarch64-linux-android/release/system-init \
+  --config devices/tulip.toml \
+  --font resources/fonts/MiSansVF.ttf \
+  --mono resources/fonts/KirkMono-Regular.ttf \
+  --mono-license resources/fonts/KirkMono-OFL.txt \
+  --out target/skyward-tulip.img
+```
+
+## Starting it
+
+With Vol− and Power held the phone is in fastboot; start the image without
+writing it:
+
+```sh
+fastboot boot target/skyward-tulip.img
+```
+
+## Partition layouts
+
+The device file is written for a phone that dual-boots with postmarketOS:
+
+- `recovery` holds postmarketOS's kernel (started with Vol+ and Power);
+- the partition that was `cust` was renamed `pmos` and holds postmarketOS's root;
+- super is built from `system` and `vendor` only.
+
+`[partitions] foreign = ["recovery", "pmos"]` tells Skyward to leave those two
+alone: no backup or restore of them. Skyward is only ever started with
+`fastboot boot` there, and is never written to `recovery`.
+
+**On the stock layout** (`cust` still there, nothing else in `recovery`) the
+image works the same: super's block devices are read from its metadata, so
+`system + vendor + cust` is found as well. To let backup and restore take
+`recovery` too, remove the `[partitions]` section, or the `recovery` entry from it.
+The image can then also be written with `fastboot flash recovery`, though that has
+not been tried.
+
+What the image needs from the installed system, whatever the layout:
+
+- **a ROM with retrofit dynamic partitions** (Android 10 and later builds
+  for tulip that put super in `system`). With an ext4 `system`, as MIUI and the
+  older non-dynamic ROMs have, Skyward cannot mount the system or vendor,
+  and with them it loses Keymaster, the modem and Wi-Fi. This has not been tried.
+- **file-based encryption.** Full-disk encryption, as MIUI used, is not
+  supported.
+
+## Partitions never to format
+
+`persist`, `modemst1`, `modemst2`, `fsg` and `devinfo` hold the calibration, the
+EFS with the IMEI, and the unlock state. The EFS backup in the device file takes
+`modemst1`, `modemst2`, `fsg`, `fsc` and `persist`; keep a copy of it off the phone.

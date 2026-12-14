@@ -2985,16 +2985,20 @@ impl Pages<'_> {
                 self.app.backup_named(named, now);
             }
             Effect::StopBackup => self.backuper.as_ref().context("there is no backup or restore to stop")?.stop(),
-            Effect::ReadUpdate => {
-                let slot = self.info.slot.context("only an A/B phone has an update to merge")?;
-                // A merge followed tells where it stands itself.
-                if self.merger.is_none() {
-                    self.app.set_update(skyward_vab::standing(slot)?);
+            Effect::ReadUpdate => match self.info.slot {
+                // A phone without slots has its updates installed by the
+                // recovery, whole, and none waits to be merged.
+                None => self.app.set_update(skyward_vab::Standing::None),
+                Some(slot) => {
+                    // A merge followed tells where it stands itself.
+                    if self.merger.is_none() {
+                        self.app.set_update(skyward_vab::standing(slot)?);
+                    }
+                    // An update in the other slot starts with that slot,
+                    // which a system's updater may not have set yet.
+                    self.app.set_boot_slots(read_slots());
                 }
-                // An update in the other slot starts with that slot,
-                // which a system's updater may not have set yet.
-                self.app.set_boot_slots(read_slots());
-            }
+            },
             Effect::Merge => {
                 ensure!(self.merger.is_none(), "the update is being merged already");
                 let slot = self.info.slot.context("only an A/B phone merges an update")?;

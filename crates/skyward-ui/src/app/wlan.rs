@@ -59,7 +59,7 @@ impl App {
             self.state.asked_join = None;
         }
         self.state.wlan = Some(w);
-        if matches!(self.screen(), Screen::Home | Screen::Wlan | Screen::WlanNetwork | Screen::Update | Screen::SkywardUpdate) {
+        if matches!(self.screen(), Screen::Home | Screen::Wlan | Screen::WlanNetwork | Screen::WlanSaved | Screen::Update | Screen::SkywardUpdate) {
             self.refresh();
         }
         // The status bar shows the network joined over every page.
@@ -100,10 +100,14 @@ impl App {
     /// password kept for it. One the user had left is joined by itself
     /// again from here on.
     pub(super) fn join_wlan(&mut self, ssid: Vec<u8>, name: String, security: Security, password: Secret, kept: bool) -> Effect {
-        let hidden = self.state.saved.get(&ssid).is_some_and(|n| n.hidden);
+        // A network new to the phone sees a random MAC address and is
+        // joined by itself from here on, as on the phone's own system.
+        let n = self.state.saved.get(&ssid);
+        let hidden = n.is_some_and(|n| n.hidden);
+        let (random_mac, auto_join) = n.map_or((true, true), |n| (n.random_mac, n.auto_join));
         self.state.left.retain(|left| *left != ssid);
         self.state.asked_join = Some(AskedJoin { ssid: ssid.clone(), kept });
-        Effect::JoinWlan { ssid, name, security, password, hidden }
+        Effect::JoinWlan { ssid, name, security, password, hidden, random_mac, auto_join }
     }
 
     /// A network was joined, as the runtime tells with what it was joined
@@ -123,7 +127,7 @@ impl App {
     }
 
     fn saved_changed(&mut self) {
-        if matches!(self.screen(), Screen::Wlan | Screen::WlanNetwork) {
+        if matches!(self.screen(), Screen::Wlan | Screen::WlanNetwork | Screen::WlanSaved) {
             self.refresh();
         }
     }
@@ -187,10 +191,10 @@ mod tests {
         assert_eq!(tap(&mut app, &f, &i, Action::Toggle(Switch::Wlan)), vec![Effect::Wlan(true)]);
         assert_eq!(app.state.wlan.as_ref().unwrap().power, Power::Starting, "the switch moves at once");
         let nearby = vec![network("Skyward", -34, Security::Psk), network("Skyward-Open", -72, Security::Open), network("Skyward-WEP", -60, Security::Wep)];
-        assert!(app.set_wlan(Wlan { power: Power::On, networks: nearby, joined: None }, 0).is_empty(), "with none joined before, none is joined by itself");
+        assert!(app.set_wlan(Wlan { power: Power::On, networks: nearby, joined: None, mac: None }, 0).is_empty(), "with none joined before, none is joined by itself");
         tap(&mut app, &f, &i, Action::JoinNetwork(2));
         assert_eq!(toast(&app), Some("暂不支持 WEP 加密的网络"));
-        let cafe = Effect::JoinWlan { ssid: b"Skyward-Open".to_vec(), name: "Skyward-Open".into(), security: Security::Open, password: Secret::default(), hidden: false };
+        let cafe = Effect::JoinWlan { ssid: b"Skyward-Open".to_vec(), name: "Skyward-Open".into(), security: Security::Open, password: Secret::default(), hidden: false, random_mac: true, auto_join: true };
         assert_eq!(tap(&mut app, &f, &i, Action::JoinNetwork(1)), vec![cafe], "an open network is joined at once");
         tap(&mut app, &f, &i, Action::JoinNetwork(0));
         assert_eq!(app.screen(), Screen::WlanPassword);
@@ -205,10 +209,10 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Show(Layer::Digits)));
         type_in(&mut app, "12");
         let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        let join = Effect::JoinWlan { ssid: b"Skyward".to_vec(), name: "Skyward".into(), security: Security::Psk, password: Secret("secret12".into()), hidden: false };
+        let join = Effect::JoinWlan { ssid: b"Skyward".to_vec(), name: "Skyward".into(), security: Security::Psk, password: Secret("secret12".into()), hidden: false, random_mac: true, auto_join: true };
         assert_eq!(
             format!("{join:?}"),
-            r#"JoinWlan { ssid: [83, 107, 121, 119, 97, 114, 100], name: "Skyward", security: Psk, password: Secret(8 characters), hidden: false }"#,
+            r#"JoinWlan { ssid: [83, 107, 121, 119, 97, 114, 100], name: "Skyward", security: Psk, password: Secret(8 characters), hidden: false, random_mac: true, auto_join: true }"#,
             "what is printed leaves the password out"
         );
         assert_eq!(fx, vec![join]);
@@ -247,7 +251,7 @@ mod tests {
     fn the_status_bar_shows_the_network_joined_and_how_fast_data_goes_without_the_page_drawn_again() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.set_wlan(Wlan { power: Power::On, networks: Vec::new(), joined: None }, 0);
+        app.set_wlan(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None }, 0);
         assert!(app.wlan_mark().is_none(), "no network joined");
         app.set_wlan(joined("Skyward", Joining::Addressing), 0);
         assert!(app.wlan_mark().is_none(), "not while it has no address");
@@ -266,7 +270,7 @@ mod tests {
     fn a_network_is_added_by_hand_with_its_name_protection_and_password() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         tap(&mut app, &f, &i, Action::AddNetwork);
         assert_eq!(app.screen(), Screen::WlanAdd, "the list ends with adding one, found networks or none");
@@ -309,7 +313,7 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Show(Layer::Digits)));
         type_in(&mut app, "12");
         let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
-        let join = Effect::JoinWlan { ssid: b"skyward".to_vec(), name: "skyward".into(), security: Security::Psk, password: Secret("secret12".into()), hidden: false };
+        let join = Effect::JoinWlan { ssid: b"skyward".to_vec(), name: "skyward".into(), security: Security::Psk, password: Secret("secret12".into()), hidden: false, random_mac: true, auto_join: true };
         assert_eq!(fx, vec![join]);
         assert_eq!(app.screen(), Screen::Wlan, "the WLAN page shows how joining goes");
         assert_eq!((app.state.adding.as_ref(), app.state.password.as_str()), (None, ""), "nothing typed is kept");
@@ -319,7 +323,7 @@ mod tests {
     fn a_network_added_by_hand_is_turned_down_for_a_name_too_long_and_joined_open_without_its_password() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: vec![network("Skyward-Open", -72, Security::Open)], joined: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: vec![network("Skyward-Open", -72, Security::Open)], joined: None, mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         tap(&mut app, &f, &i, Action::AddNetwork);
         tap(&mut app, &f, &i, Action::ChooseSecurity);
@@ -337,14 +341,14 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Backspace));
         let fx = tap(&mut app, &f, &i, Action::Type(Cap::Enter));
         let name = "a".repeat(32);
-        assert_eq!(fx, vec![Effect::JoinWlan { ssid: name.clone().into_bytes(), name, security: Security::Open, password: Secret::default(), hidden: false }]);
+        assert_eq!(fx, vec![Effect::JoinWlan { ssid: name.clone().into_bytes(), name, security: Security::Open, password: Secret::default(), hidden: false, random_mac: true, auto_join: true }]);
     }
 
     #[test]
     fn the_keys_open_a_list_of_choices_take_one_and_close_it_going_back() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         app.act(Action::AddNetwork, 0);
         app.frame(&f, &i);
@@ -369,7 +373,7 @@ mod tests {
     fn a_choice_shows_held_down_while_touched() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
-        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: Vec::new(), joined: None, mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         tap(&mut app, &f, &i, Action::AddNetwork);
         tap(&mut app, &f, &i, Action::ChooseSecurity);
@@ -398,7 +402,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);
         let nearby = vec![network("Skyward", -34, Security::Psk), network("Skyward-Open", -72, Security::Open)];
-        app.state.wlan = Some(Wlan { power: Power::On, networks: nearby, joined: None });
+        app.state.wlan = Some(Wlan { power: Power::On, networks: nearby, joined: None, mac: None });
         app.act(Action::Open(Screen::Wlan), 0);
         assert_eq!(tap(&mut app, &f, &i, Action::Rescan), vec![Effect::ScanWlan]);
         tap(&mut app, &f, &i, Action::NetworkDetails(1));
@@ -416,12 +420,12 @@ mod tests {
     }
 
     fn kept(name: &str, password: &str) -> Saved {
-        Saved { ssid: name.as_bytes().to_vec(), security: Security::Psk, password: Secret(password.into()), hidden: false }
+        Saved { ssid: name.as_bytes().to_vec(), security: Security::Psk, password: Secret(password.into()), hidden: false, random_mac: true, auto_join: true }
     }
 
     /// The WLAN on with `networks` in range and none chosen.
     fn on(networks: &[Network]) -> Wlan {
-        Wlan { power: Power::On, networks: networks.to_vec(), joined: None }
+        Wlan { power: Power::On, networks: networks.to_vec(), joined: None, mac: None }
     }
 
     /// The WLAN on with `networks` in range and the one named `name` chosen.
@@ -430,7 +434,7 @@ mod tests {
     }
 
     fn join(name: &str, security: Security, password: &str, hidden: bool) -> Effect {
-        Effect::JoinWlan { ssid: name.as_bytes().to_vec(), name: name.into(), security, password: Secret(password.into()), hidden }
+        Effect::JoinWlan { ssid: name.as_bytes().to_vec(), name: name.into(), security, password: Secret(password.into()), hidden, random_mac: true, auto_join: true }
     }
 
     fn type_in(app: &mut App, f: &Fonts, i: &DeviceInfo, text: &str) {
@@ -569,14 +573,17 @@ mod tests {
         app.state.saved.remember(Saved { hidden: true, ..kept("Attic", "attic-password") });
         app.state.saved.remember(kept("Home", "home-password"));
         app.act(Action::Open(Screen::Wlan), 0);
-        let away = |app: &mut App| -> Vec<Action> { app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::SavedDetails(_))).collect() };
-        assert_eq!(away(&mut app), [Action::SavedDetails(1)], "the one out of range, by its place among those kept");
+        tap(&mut app, &f, &i, Action::OpenSavedNetworks);
+        let listed = |app: &mut App| -> Vec<Action> { app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::SavedDetails(_))).collect() };
+        assert_eq!(listed(&mut app), [Action::SavedDetails(0), Action::SavedDetails(1)], "every one kept, in range or out");
         tap(&mut app, &f, &i, Action::SavedDetails(1));
         assert_eq!((app.screen(), app.state.details.as_ref().map(|n| n.name.as_str())), (Screen::WlanNetwork, Some("Attic")));
         assert!(!app.frame(&f, &i).hits.iter().any(|h| h.action == Action::LeaveNetwork), "a network not joined is not left");
         assert!(tap(&mut app, &f, &i, Action::ForgetNetwork).is_empty(), "the network joined stays joined");
-        assert_eq!((app.screen(), app.state.saved.all()), (Screen::Wlan, [kept("Home", "home-password")].as_slice()));
-        assert!(away(&mut app).is_empty());
+        assert_eq!((app.screen(), app.state.saved.all()), (Screen::WlanSaved, [kept("Home", "home-password")].as_slice()));
+        assert_eq!(listed(&mut app), [Action::SavedDetails(0)]);
+        app.key(Key::Back, 0);
+        app.frame(&f, &i);
         // Forgetting the one joined leaves it, and it is not joined again.
         tap(&mut app, &f, &i, Action::JoinedDetails);
         assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::LeaveNetwork), "a network kept can be left and stay kept");
@@ -592,6 +599,41 @@ mod tests {
         tap(&mut app, &f, &i, Action::NetworkDetails(1));
         assert!(tap(&mut app, &f, &i, Action::ForgetNetwork).is_empty());
         assert!(app.state.saved.all().is_empty());
+    }
+
+    #[test]
+    fn a_network_kept_chooses_its_mac_address_and_whether_it_is_joined_by_itself() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        let near = [network("Home", -40, Security::Psk), network("Cafe", -30, Security::Open)];
+        app.state.wlan = Some(joining(&near, "Home", Joining::Addressing));
+        app.state.saved.remember(kept("Cafe", ""));
+        app.state.saved.remember(kept("Home", "home-password"));
+        app.act(Action::Open(Screen::Wlan), 0);
+        tap(&mut app, &f, &i, Action::JoinedDetails);
+        let fx = tap(&mut app, &f, &i, Action::NetworkRandomMac);
+        assert!(!app.state.saved.get(b"Home").unwrap().random_mac);
+        let again = Effect::JoinWlan {
+            ssid: b"Home".to_vec(),
+            name: "Home".into(),
+            security: Security::Psk,
+            password: Secret("home-password".into()),
+            hidden: false,
+            random_mac: false,
+            auto_join: true,
+        };
+        assert_eq!(fx, vec![again], "the network joined is joined again with the phone's address");
+        app.key(Key::Back, 0);
+        tap(&mut app, &f, &i, Action::NetworkDetails(1));
+        assert!(tap(&mut app, &f, &i, Action::NetworkAutoJoin).is_empty());
+        assert!(!app.state.saved.get(b"Cafe").unwrap().auto_join);
+        let fx = tap(&mut app, &f, &i, Action::NetworkRandomMac);
+        assert!(fx.is_empty(), "one not joined is only kept so");
+        // Not joined by itself, it is not picked once the one joined is left.
+        app.key(Key::Back, 0);
+        app.state.left.push(b"Home".to_vec());
+        let none = Wlan { power: Power::On, networks: near.to_vec(), joined: None, mac: None };
+        assert!(app.set_wlan(none, 0).is_empty());
     }
 
     #[test]

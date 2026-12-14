@@ -1915,7 +1915,8 @@ impl<'a> Pages<'a> {
                 let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
                 None
             });
-            self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
+            let key = settings::wlan_key()?;
+            self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone(), key)?);
             if !self.fastboot && !self.request.work.lasts() {
                 self.resume_wlan()?;
             }
@@ -3191,8 +3192,8 @@ impl Pages<'_> {
                 self.scanned_at = Instant::now();
                 wlan_worker(&self.wlan)?.send(wlan::Command::Scan);
             }
-            Effect::JoinWlan { ssid, name, security, password, hidden } => {
-                wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0, hidden })
+            Effect::JoinWlan { ssid, name, security, password, hidden, random_mac, auto_join } => {
+                wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0, hidden, random_mac, auto_join })
             }
             Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
             Effect::CheckUpdate => self.check_update()?,

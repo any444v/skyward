@@ -220,6 +220,8 @@ pub enum Screen {
     /// A network added by hand: its name, how it is protected and its
     /// password, typed on the screen's keyboard.
     WlanAdd,
+    /// Every network kept, each to be looked at, changed and forgotten.
+    WlanSaved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,6 +447,13 @@ pub enum Action {
     /// Keep the network the details page shows no longer, and leave it
     /// where it is the one joined.
     ForgetNetwork,
+    /// Have the network the details page shows see a random MAC address,
+    /// or the phone's: the one joined is joined again with it.
+    NetworkRandomMac,
+    /// Have the network the details page shows joined by itself, or not.
+    NetworkAutoJoin,
+    /// Open the page of every network kept.
+    OpenSavedNetworks,
     /// Look for the networks in range again.
     Rescan,
     /// Open the page that adds a network by hand.
@@ -715,7 +724,7 @@ pub enum Effect {
     /// Join a network, one that was `hidden` from the scans as it was
     /// joined before among them; once it is joined, what it was joined
     /// with comes back with [`App::wlan_joined`].
-    JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret, hidden: bool },
+    JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret, hidden: bool, random_mac: bool, auto_join: bool },
     LeaveWlan,
     /// Ask the update server for the newest system, telling what it
     /// answered with [`App::update_checked`].

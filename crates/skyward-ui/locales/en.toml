@@ -499,6 +499,13 @@ ip_address = "IP address"
 subnet_mask = "Subnet mask"
 router = "Router"
 forget = "Forget network"
+auto_join = "Auto-connect"
+auto_join_sub = "Join this network by itself when it is in range"
+random_mac = "Random MAC address"
+random_mac_sub = "This network sees an address made for it, not the phone's own"
+mac_address = "MAC address"
+no_saved = "No networks are saved"
+auto_join_off = "Not joined by itself"
 # The row of the joined network's details that leaves it and keeps its
 # password.
 disconnect = "Disconnect"

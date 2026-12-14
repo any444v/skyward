@@ -15,6 +15,8 @@ pub struct Wlan {
     pub networks: Vec<Network>,
     /// The network chosen, and how joining it goes.
     pub joined: Option<Joined>,
+    /// The MAC address the interface has now, while it is on.
+    pub mac: Option<[u8; 6]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -92,6 +92,19 @@ pub fn set_up(interface: &str, up: bool) -> Result<()> {
     ioctl(&fd, libc::SIOCSIFFLAGS as libc::c_int, (&mut r as *mut libc::ifreq).cast(), &doing)
 }
 
+/// Give the interface the hardware address `mac`, as it is down.
+pub fn set_hardware_address(interface: &str, mac: [u8; 6]) -> Result<()> {
+    let fd = socket()?;
+    let mut r = request(interface)?;
+    unsafe {
+        r.ifr_ifru.ifru_hwaddr.sa_family = libc::ARPHRD_ETHER;
+        for (to, from) in r.ifr_ifru.ifru_hwaddr.sa_data.iter_mut().zip(mac) {
+            *to = from as libc::c_char;
+        }
+    }
+    ioctl(&fd, libc::SIOCSIFHWADDR as libc::c_int, (&mut r as *mut libc::ifreq).cast(), &format!("give {interface} a hardware address"))
+}
+
 /// Give the interface `address` in a network of `mask`; what is sent to
 /// any other goes through `router`.
 pub fn configure(interface: &str, address: Ipv4Addr, mask: Ipv4Addr, router: Option<Ipv4Addr>) -> Result<()> {

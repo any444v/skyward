@@ -576,6 +576,24 @@ impl App {
                 }
                 return fx;
             }
+            Action::NetworkRandomMac | Action::NetworkAutoJoin => {
+                let ssid = self.state.details.as_ref().expect("a network is changed on its details page").ssid.clone();
+                let Some(kept) = self.state.saved.get(&ssid).cloned() else { return Vec::new() };
+                self.refresh();
+                if action == Action::NetworkAutoJoin {
+                    self.state.saved.set_auto_join(&ssid, !kept.auto_join);
+                    return Vec::new();
+                }
+                self.state.saved.set_random_mac(&ssid, !kept.random_mac);
+                // The network joined is joined again, to see the address
+                // chosen for it now.
+                let w = self.state.wlan.as_ref().expect("a network is changed on a phone whose WLAN is brought up");
+                if let Some(j) = w.joined.as_ref().filter(|j| j.ssid == ssid) {
+                    let name = j.name.clone();
+                    return vec![self.join_wlan(ssid, name, kept.security, kept.password, true)];
+                }
+            }
+            Action::OpenSavedNetworks => self.open(Screen::WlanSaved),
             Action::Rescan => return vec![Effect::ScanWlan],
             Action::AddNetwork => {
                 self.state.adding = Some(Adding { name: Line::default(), security: Security::Open, field: Field::Name, choosing: false });

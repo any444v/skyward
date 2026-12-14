@@ -21,6 +21,9 @@ const FILE: &str = "/metadata/skyward/settings.json";
 /// to read and to write.
 const NETWORKS: &str = "/metadata/skyward/networks.json";
 const NETWORKS_MODE: u32 = 0o600;
+/// The phone's secret the MAC address each network sees is made from, in
+/// hex; root's alone, as the networks are.
+const WLAN_KEY: &str = "/metadata/skyward/wlan_key";
 
 /// What the settings file holds. The recovery starts as well where it
 /// cannot be read, as with /metadata damaged, so why goes to the kernel
@@ -74,6 +77,29 @@ fn read_networks_file() -> Result<Kept<SavedNetworks>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Kept::Nothing),
         Err(e) => Err(e).with_context(|| format!("read {NETWORKS}")),
     }
+}
+
+/// The phone's secret for the MAC addresses the networks see, made and
+/// kept the first time. Where /metadata cannot keep it, one made now
+/// serves until the recovery starts again.
+pub fn wlan_key() -> Result<[u8; 32]> {
+    let read = with_metadata(|| match fs::read_to_string(WLAN_KEY) {
+        Ok(text) => Ok(hex::decode(text.trim()).ok().and_then(|k| <[u8; 32]>::try_from(k).ok())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {WLAN_KEY}")),
+    });
+    match read {
+        Ok(Some(key)) => return Ok(key),
+        Ok(None) => {}
+        Err(e) => skyward_sys::kmsg(&format!("the WLAN key was not read: {e:#}"))?,
+    }
+    let mut key = [0u8; 32];
+    File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut key)).context("read /dev/urandom")?;
+    match write_whole(WLAN_KEY, &(hex::encode(key) + "\n"), Some(NETWORKS_MODE)) {
+        Ok(()) => skyward_sys::kmsg("made the key the MAC address each network sees is made from")?,
+        Err(e) => skyward_sys::kmsg(&format!("the WLAN key is not kept: {e:#}"))?,
+    }
+    Ok(key)
 }
 
 /// Write `settings` whole: into a file beside theirs, flushed, then moved

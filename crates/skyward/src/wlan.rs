@@ -11,7 +11,7 @@ use skyward_net::dhcp::{self, Kept, Lease};
 use skyward_net::http::Servers;
 use skyward_net::iface;
 use skyward_net::reach::{self, Reach};
-use skyward_net::saved::{Saved, Secret};
+use skyward_net::saved::{self, Saved, Secret};
 use skyward_net::sntp::{self, Sought, Time};
 use skyward_net::supplicant::{self, Bss, Control, Event as Told, Security};
 use skyward_net::wlan::{self, Joined, Link, Next, Power, Stage, Traffic, Wlan};
@@ -75,7 +75,7 @@ pub enum Command {
     Named(Vec<Vec<u8>>),
     /// Join a network, one `hidden` from the scans as it was joined
     /// before among them.
-    Join { ssid: Vec<u8>, name: String, security: Security, password: String, hidden: bool },
+    Join { ssid: Vec<u8>, name: String, security: Security, password: String, hidden: bool, random_mac: bool, auto_join: bool },
     Leave,
 }
 
@@ -134,7 +134,7 @@ impl Worker {
     /// driver's modules are found in, `libraries` the bundle of the vendor
     /// interface's libraries, and `servers` where the DNS servers the
     /// network gives are kept for whoever looks names up.
-    pub fn start(cfg: Config, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers) -> Result<Worker> {
+    pub fn start(cfg: Config, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers, key: [u8; 32]) -> Result<Worker> {
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
@@ -148,6 +148,8 @@ impl Worker {
                 sought: Sought::default(),
                 named: Vec::new(),
                 trying: None,
+                key,
+                device_mac: None,
                 back,
                 tell,
             };
@@ -253,6 +255,10 @@ struct Station {
     /// What the network chosen is being joined with, until it is joined
     /// and the screen is told so, or it refuses the password.
     trying: Option<Saved>,
+    /// The phone's secret the MAC address each network sees is made from.
+    key: [u8; 32],
+    /// The phone's own MAC address, as the driver first came up with it.
+    device_mac: Option<[u8; 6]>,
     /// What a thread asking for an address, looking how far the network
     /// reaches, or asking the time, answers to: the thread's own inbox.
     back: Teller<Inbox>,
@@ -316,13 +322,13 @@ impl Station {
                 }
             }
             Command::Named(named) => self.named = named,
-            Command::Join { ssid, name, security, password, hidden } => {
+            Command::Join { ssid, name, security, password, hidden, random_mac, auto_join } => {
                 self.unaddress();
                 // One the last scan did not see may hide its name, as one
                 // added by hand may; one that hid it before still does,
                 // though a scan that asked for it by name has found it.
                 let seen = self.running.as_ref().is_some_and(|r| r.found.iter().any(|b| b.ssid == ssid));
-                let with = Saved { ssid: ssid.clone(), security, password: Secret(password), hidden: hidden || !seen };
+                let with = Saved { ssid: ssid.clone(), security, password: Secret(password), hidden: hidden || !seen, random_mac, auto_join };
                 let mut joined = Joined { ssid, name, security, stage: Stage::Joining };
                 self.trying = match self.join(&with) {
                     Ok(()) => Some(with),
@@ -355,6 +361,9 @@ impl Station {
         self.tell.tell(Report::Wlan(self.state.clone()));
         match self.start() {
             Ok(r) => {
+                // The phone's own address, as the driver came up with it.
+                self.device_mac.get_or_insert(r.mac);
+                self.state.mac = Some(r.mac);
                 self.running = Some(r);
                 self.state.power = Power::On;
                 self.command(Command::Scan);
@@ -409,6 +418,13 @@ impl Station {
         if let Err(e) = iface::set_up(&self.cfg.interface, false) {
             let _ = skyward_sys::kmsg(&format!("{e:#}"));
         }
+        // The interface goes off with the phone's own address back.
+        if let Some(mac) = self.device_mac
+            && iface::hardware_address(&self.cfg.interface).is_ok_and(|now| now != mac)
+            && let Err(e) = iface::set_hardware_address(&self.cfg.interface, mac)
+        {
+            let _ = skyward_sys::kmsg(&format!("{e:#}"));
+        }
         self.trying = None;
         self.state = Wlan::default();
     }
@@ -420,9 +436,27 @@ impl Station {
         self.state.power = Power::Failed(format!("{e:#}"));
     }
 
-    fn join(&self, with: &Saved) -> Result<()> {
-        let r = self.running.as_ref().context("the WLAN is off")?;
+    fn join(&mut self, with: &Saved) -> Result<()> {
+        let interface = self.cfg.interface.clone();
+        let wanted = match self.device_mac {
+            Some(device) if !with.random_mac => device,
+            _ => saved::network_mac(&self.key, &with.ssid),
+        };
+        let r = self.running.as_mut().context("the WLAN is off")?;
         r.control.order("REMOVE_NETWORK all")?;
+        // The network sees the address chosen for it: the interface takes
+        // one only while down, and the supplicant carries on once it is up.
+        if r.mac != wanted {
+            iface::set_up(&interface, false)?;
+            let given = iface::set_hardware_address(&interface, wanted);
+            iface::set_up(&interface, true)?;
+            given?;
+            r.mac = wanted;
+            let kind = if with.random_mac { "a MAC address of its own" } else { "the phone's MAC address" };
+            let _ = skyward_sys::kmsg(&format!("{interface} joins {} with {kind}", String::from_utf8_lossy(&with.ssid)));
+        }
+        self.state.mac = Some(wanted);
+        let r = self.running.as_ref().context("the WLAN is off")?;
         let id: u32 = r.control.ask("ADD_NETWORK")?.trim().parse().context("wpa_supplicant numbered the network with no number")?;
         for c in supplicant::network_commands(id, &with.ssid, with.security, &with.password.0, with.hidden)? {
             r.control.order(&c)?;

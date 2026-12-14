@@ -177,8 +177,10 @@ pub mod form {
 /// The storage the device offers.
 pub mod storage {
     pub const FIXED_RAM: u16 = 0x0003;
+    pub const REMOVABLE_RAM: u16 = 0x0004;
     pub const HIERARCHICAL: u16 = 0x0002;
     pub const READ_WRITE: u16 = 0x0000;
+    pub const READ_ONLY_WITHOUT_DELETION: u16 = 0x0001;
 }
 
 /// The class requests the computer sends the MTP interface on the control

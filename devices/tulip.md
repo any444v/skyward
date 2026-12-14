@@ -15,7 +15,8 @@ Works on the phone:
 - decrypting `/data` (file-based encryption) through Keymaster 3.0, from the
   screen and from the command line;
 - MTP: the internal storage shows up once `/data` is open, and files copied
-  both ways match;
+  both ways match; the SD card and an OTG drive show up as storages of their
+  own, read only, also while `/data` is locked;
 - adb, and adbd coming back after the port switches to `mtp,adb`;
 - Wi-Fi: scanning, joining, DHCP and the internet check;
 - vibration: the click, the ticks and the strength slider;

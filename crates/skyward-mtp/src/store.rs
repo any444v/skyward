@@ -61,8 +61,15 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn new(top: PathBuf) -> io::Result<Store> {
-        Ok(Store { top, entries: HashMap::new(), root: Folder::default(), next: 1, watch: Watch::new()?, found: Vec::new() })
+        Store::starting(top, 1)
+    }
+
+    /// The store of the storage at `top`, whose entries get handles from
+    /// `first` on.
+    pub fn starting(top: PathBuf, first: u32) -> io::Result<Store> {
+        Ok(Store { top, entries: HashMap::new(), root: Folder::default(), next: first, watch: Watch::new()?, found: Vec::new() })
     }
 
     pub fn top(&self) -> &Path {

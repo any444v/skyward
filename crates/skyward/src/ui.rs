@@ -219,12 +219,11 @@ fn power(target: Target) -> Result<()> {
     })
 }
 
-/// File transfer: the service offering internal storage to a computer over
-/// USB, whether it offers the storage now, and the zone it tells the times
-/// of files in.
+/// File transfer: the service offering internal storage, the SD card and
+/// the USB drive to a computer over USB, and the zone it tells the times of
+/// files in.
 struct Transfer {
     service: skyward_mtp::Service,
-    offered: bool,
     zone: TimeZone,
 }
 
@@ -241,20 +240,24 @@ impl Transfer {
         };
         let service = skyward_mtp::Service::start(device, zone.clone())?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: false, zone: zone.clone() })
+        Ok(Transfer { service, zone: zone.clone() })
     }
 
-    /// Offer internal storage, named for the computer in `lang`, or take it
-    /// back. Once this returns, nothing the computer had under way in it
+    /// Offer internal storage if `storage`, and the drives shown, named for
+    /// the computer in `lang`; what is not offered is taken back. Once this
+    /// returns, nothing the computer had under way in what was taken back
     /// goes on.
-    fn offer(&mut self, offer: bool, lang: Lang) -> Result<()> {
-        if offer != self.offered {
+    fn offer(&mut self, storage: bool, drives: &[Place], lang: Lang) -> Result<()> {
+        let mut offered = Vec::new();
+        if storage {
             let description = skyward_ui::fmt::storage_name(lang).into();
-            let storage = offer.then(|| skyward_mtp::Storage { top: PathBuf::from(skyward_crypto::data::SDCARD), description });
-            self.service.offer(storage)?;
-            self.offered = offer;
+            offered.push(skyward_mtp::Storage { top: PathBuf::from(skyward_crypto::data::SDCARD), description, removable: false });
         }
-        Ok(())
+        for &place in drives {
+            let description = skyward_ui::fmt::drive_name(lang, place).into();
+            offered.push(skyward_mtp::Storage { top: PathBuf::from(drive_place(place).0), description, removable: true });
+        }
+        self.service.offer(offered)
     }
 
     /// Stop serving: a port at rest goes to what it offers without file
@@ -267,12 +270,17 @@ impl Transfer {
     }
 }
 
+/// The drives file transfer offers: those shown.
+fn shown_drives(app: &App) -> Vec<Place> {
+    [Place::SdCard, Place::UsbDrive].into_iter().filter(|&p| app.state.place_open(p)).collect()
+}
+
 /// Take internal storage back from file transfer, if it is on, before work
 /// that erases or rewrites the data partition, or installs; whether that
 /// work can start, which the page is told otherwise.
 fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<bool> {
     let Some(t) = transfer else { return Ok(true) };
-    match t.offer(false, app.state.lang) {
+    match t.offer(false, &shown_drives(app), app.state.lang) {
         Ok(()) => Ok(true),
         Err(e) => {
             skyward_sys::kmsg(&format!("file transfer kept internal storage: {e:#}"))?;
@@ -1814,6 +1822,19 @@ impl<'a> Pages<'a> {
     /// pages start from.
     fn begin(&mut self) -> Result<()> {
         let cfg = self.cfg;
+        // A drive in at the start, its partitions long listed, is shown
+        // with the first turn: file transfer offers it from the first, as
+        // a computer may not look for storages offered later.
+        for _ in 0..2 {
+            if let Some(told) = look_for_drive(Place::UsbDrive, &mut self.plugged, &mut self.seen)? {
+                self.drive_back.push((Place::UsbDrive, told));
+            }
+            if self.app.state.sd_slot
+                && let Some(told) = look_for_drive(Place::SdCard, &mut self.card, &mut self.card_seen)?
+            {
+                self.drive_back.push((Place::SdCard, told));
+            }
+        }
         match &self.request.work {
             Work::WipeData { reformat } => {
                 self.eraser = Some(factory_reset(&mut self.app, self.request.keep_memtag_mode, true, reformat.clone())?);
@@ -2982,14 +3003,15 @@ impl Pages<'_> {
     }
 
     /// Internal storage goes to the computer while it is open, and no
-    /// erasing or installing could take it away. File transfer that does
+    /// erasing or installing could take it away; the SD card and the USB
+    /// drive while they are shown. File transfer that does
     /// not follow, or whose service ended, stops, and the page says why.
     fn offer_storage(&mut self, now: u64) -> Result<()> {
         let kept = match &mut self.transfer {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
                 let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
-                t.offer(offer, self.app.state.lang).and_then(|()| {
+                t.offer(offer, &shown_drives(&self.app), self.app.state.lang).and_then(|()| {
                     if &t.zone != self.app.state.zone() {
                         t.zone = self.app.state.zone().clone();
                         t.service.set_zone(t.zone.clone())?;

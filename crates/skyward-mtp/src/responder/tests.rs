@@ -24,7 +24,7 @@ fn device() -> Device {
 }
 
 fn storage(top: &Path) -> Storage {
-    Storage { top: top.to_path_buf(), description: "内部共享存储空间".into() }
+    Storage { top: top.to_path_buf(), description: "内部共享存储空间".into(), removable: false }
 }
 
 fn cmd(code: u16, params: &[u32]) -> Command {
@@ -33,8 +33,8 @@ fn cmd(code: u16, params: &[u32]) -> Command {
 
 /// A responder offering `top`, with a session open.
 fn open(top: &Path) -> Responder {
-    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
-    assert!(r.offer(Some(storage(top))).unwrap().is_empty(), "no session to tell");
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default()).unwrap();
+    assert!(r.offer(vec![storage(top)]).unwrap().is_empty(), "no session to tell");
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
     r
 }
@@ -69,7 +69,8 @@ struct Info {
 fn info(r: &mut Responder, h: u32) -> Info {
     let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_INFO, &[h]), None));
     let mut rd = Reader::new(&bytes);
-    assert_eq!(rd.u32(), Some(STORAGE_ID));
+    let storage = rd.u32().unwrap();
+    assert_eq!(storage, storage_id(slot_of(h)), "the storage holding it");
     let format = rd.u16().unwrap();
     assert_eq!(rd.u16(), Some(0), "not protected");
     let size = rd.u32().unwrap();
@@ -125,7 +126,7 @@ fn send(r: &mut Responder, parent: u32, name: &str, contents: &[u8], announced: 
 
 #[test]
 fn the_device_says_what_it_is_and_does_without_a_session() {
-    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default()).unwrap();
     let bytes = dataset(r.answer(&cmd(op::GET_DEVICE_INFO, &[]), None));
     let mut rd = Reader::new(&bytes);
     assert_eq!((rd.u16(), rd.u32(), rd.u16()), (Some(100), Some(6), Some(100)));
@@ -147,8 +148,8 @@ fn the_device_says_what_it_is_and_does_without_a_session() {
 #[test]
 fn a_session_opens_once_and_the_storage_needs_one() {
     let at = scratch("session");
-    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
-    r.offer(Some(storage(&at))).unwrap();
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default()).unwrap();
+    r.offer(vec![storage(&at)]).unwrap();
     assert_eq!(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None).code, response::SESSION_NOT_OPEN);
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[]), None).code, response::INVALID_PARAMETER);
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[7]), None).code, response::OK);
@@ -180,8 +181,8 @@ fn entries_keep_their_handles_from_one_session_and_connection_to_the_next() {
     r.disconnected();
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[2]), None).code, response::OK);
     assert_eq!(info(&mut r, a).name, "a.txt", "the handle the last session had still names the file");
-    r.offer(None).unwrap();
-    r.offer(Some(storage(&at))).unwrap();
+    r.offer(Vec::new()).unwrap();
+    r.offer(vec![storage(&at)]).unwrap();
     assert_eq!(r.answer(&cmd(op::GET_OBJECT_INFO, &[a]), None).code, response::INVALID_OBJECT_HANDLE, "a storage offered again starts afresh");
     fs::remove_dir_all(&at).unwrap();
 }
@@ -190,10 +191,10 @@ fn entries_keep_their_handles_from_one_session_and_connection_to_the_next() {
 fn an_open_session_is_told_as_the_storage_goes_and_comes() {
     let at = scratch("offer");
     let mut r = open(&at);
-    assert_eq!(r.offer(None).unwrap(), [Event { code: event::STORE_REMOVED, param: STORAGE_ID }]);
+    assert_eq!(r.offer(Vec::new()).unwrap(), [Event { code: event::STORE_REMOVED, param: STORAGE_ID }]);
     assert_eq!(dataset(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None)), [0, 0, 0, 0]);
     assert_eq!(r.answer(&cmd(op::GET_OBJECT_HANDLES, &[0xFFFF_FFFF, 0, 0xFFFF_FFFF]), None).code, response::INVALID_STORAGE_ID);
-    assert_eq!(r.offer(Some(storage(&at))).unwrap(), [Event { code: event::STORE_ADDED, param: STORAGE_ID }]);
+    assert_eq!(r.offer(vec![storage(&at)]).unwrap(), [Event { code: event::STORE_ADDED, param: STORAGE_ID }]);
     assert!(handles(&mut r, 0xFFFF_FFFF, 0).is_empty());
     fs::remove_dir_all(&at).unwrap();
 }
@@ -293,7 +294,7 @@ fn property_lists_go_as_deep_as_the_stock_system_s() {
 
 #[test]
 fn property_descriptions_say_what_can_be_set() {
-    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default()).unwrap();
     let name = dataset(r.answer(&cmd(op::GET_OBJECT_PROP_DESC, &[u32::from(prop::OBJECT_FILE_NAME), 0]), None));
     // Code, string, settable, empty default, no group, no form.
     assert_eq!(name, [0x07, 0xDC, 0xFF, 0xFF, 1, 0, 0, 0, 0, 0, form::NONE]);
@@ -486,7 +487,7 @@ fn files_are_edited_in_place() {
 
 #[test]
 fn device_properties_are_described_read_and_set() {
-    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default()).unwrap();
     let name = |r: &mut Responder| Reader::new(&dataset(r.answer(&cmd(op::GET_DEVICE_PROP_VALUE, &[u32::from(device::DEVICE_FRIENDLY_NAME)]), None))).string().unwrap();
     assert_eq!(name(&mut r), "Phone");
     let desc = dataset(r.answer(&cmd(op::GET_DEVICE_PROP_DESC, &[u32::from(device::DEVICE_FRIENDLY_NAME)]), None));
@@ -508,4 +509,52 @@ fn device_properties_are_described_read_and_set() {
     let set_battery = cmd(op::SET_DEVICE_PROP_VALUE, &[u32::from(device::BATTERY_LEVEL)]);
     assert_eq!(r.answer(&set_battery, Some(&[50])).code, response::DEVICE_PROP_NOT_SUPPORTED);
     assert_eq!(r.answer(&cmd(op::GET_DEVICE_PROP_DESC, &[0x5011]), None).code, response::DEVICE_PROP_NOT_SUPPORTED);
+}
+
+#[test]
+fn each_storage_offered_has_its_own_id_and_handles_and_the_others_stay_as_one_goes() {
+    let (inner, card) = (scratch("inner"), scratch("card"));
+    fs::write(inner.join("a.txt"), b"a").unwrap();
+    fs::create_dir(card.join("Music")).unwrap();
+    fs::write(card.join("b.txt"), b"bb").unwrap();
+    let mut r = open(&inner);
+    let a = find(&mut r, 0xFFFF_FFFF, "a.txt");
+    let sd = Storage { top: card.clone(), description: "SD card".into(), removable: true };
+    const CARD: u32 = 0x0002_0001;
+    assert_eq!(r.offer(vec![storage(&inner), sd.clone()]).unwrap(), [Event { code: event::STORE_ADDED, param: CARD }]);
+    assert_eq!(dataset(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None)), [2, 0, 0, 0, 1, 0, 1, 0, 1, 0, 2, 0]);
+    let bytes = dataset(r.answer(&cmd(op::GET_STORAGE_INFO, &[CARD]), None));
+    assert_eq!(Reader::new(&bytes).u16(), Some(storage::REMOVABLE_RAM));
+    // Each storage's top holds its own entries, with handles of its own.
+    let top = |r: &mut Responder, id: u32| {
+        let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_HANDLES, &[id, 0, PARENT_ROOT]), None));
+        let mut rd = Reader::new(&bytes);
+        let n = rd.u32().unwrap();
+        (0..n).map(|_| rd.u32().unwrap()).collect::<Vec<u32>>()
+    };
+    assert_eq!(top(&mut r, STORAGE_ID), [a], "the first storage keeps its handles");
+    let on_card = top(&mut r, CARD);
+    assert_eq!(on_card.len(), 2);
+    assert!(on_card.iter().all(|&h| h > a && slot_of(h) == 2));
+    let b = find(&mut r, 0xFFFF_FFFF, "b.txt");
+    let music = find(&mut r, 0xFFFF_FFFF, "Music");
+    let props = dataset(r.answer(&cmd(op::GET_OBJECT_PROP_VALUE, &[b, u32::from(prop::STORAGE_ID)]), None));
+    assert_eq!(Reader::new(&props).u32(), Some(CARD));
+    assert_eq!(handles(&mut r, 0xFFFF_FFFF, 0).len(), 3, "every storage's entries");
+    // A file goes from one storage into a folder of the other.
+    let copied = r.answer(&cmd(op::COPY_OBJECT, &[a, CARD, music]), None);
+    assert_eq!(copied.code, response::OK, "{:?}", copied.why);
+    assert_eq!(fs::read(card.join("Music/a.txt")).unwrap(), b"a");
+    assert_eq!(slot_of(copied.params[0]), 2);
+    let moved = r.answer(&cmd(op::MOVE_OBJECT, &[b, STORAGE_ID, 0]), None);
+    assert_eq!(moved.code, response::OK, "{:?}", moved.why);
+    assert!(inner.join("b.txt").exists() && !card.join("b.txt").exists());
+    assert_eq!(r.answer(&cmd(op::GET_OBJECT_INFO, &[b]), None).code, response::INVALID_OBJECT_HANDLE, "the card has it no longer");
+    assert!(top(&mut r, STORAGE_ID).len() == 2);
+    // The card goes; internal storage and its handles stay.
+    assert_eq!(r.offer(vec![storage(&inner)]).unwrap(), [Event { code: event::STORE_REMOVED, param: CARD }]);
+    assert_eq!(info(&mut r, a).name, "a.txt");
+    assert_eq!(r.answer(&cmd(op::GET_OBJECT_INFO, &[music]), None).code, response::INVALID_OBJECT_HANDLE);
+    fs::remove_dir_all(&inner).unwrap();
+    fs::remove_dir_all(&card).unwrap();
 }

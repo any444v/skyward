@@ -31,9 +31,9 @@ const GIVE_BACK: Duration = Duration::from_secs(10);
 const PORT_SWITCH: Duration = Duration::from_secs(5);
 
 enum Message {
-    /// Offer this storage, or none; the sender hears once nothing is under
-    /// way in the storage offered before.
-    Offer(Option<Storage>, Sender<()>),
+    /// Offer these storages, whether that takes any offered before away,
+    /// and who hears once nothing is under way in those taken away.
+    Offer(Vec<Storage>, bool, Sender<()>),
     Zone(TimeZone),
     Stop,
 }
@@ -53,10 +53,10 @@ impl Mailbox {
         self.pending.extend(self.asked.take());
     }
 
-    /// Whether what came ends a transfer under way: the storage changes, or
-    /// the service stops.
+    /// Whether what came ends a transfer under way: a storage is taken
+    /// away, or the service stops.
     fn urgent(&self) -> bool {
-        self.pending.iter().any(|m| matches!(m, Message::Offer(..) | Message::Stop))
+        self.pending.iter().any(|m| matches!(m, Message::Offer(_, true, _) | Message::Stop))
     }
 }
 
@@ -66,6 +66,8 @@ pub struct Service {
     messages: Teller<Message>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<()>>>,
+    /// The storages offered last.
+    offered: Vec<Storage>,
 }
 
 impl Service {
@@ -75,7 +77,7 @@ impl Service {
         let (messages, asked) = worker::telling().context("make the MTP thread's wake pipe")?;
         let port = Port::open(asked.fd())?;
         let stop = Arc::new(AtomicBool::new(false));
-        let responder = Responder::new(device, zone, stop.clone());
+        let responder = Responder::new(device, zone, stop.clone()).context("make the MTP responder")?;
         let mail = Mailbox { asked, pending: VecDeque::new(), stop: stop.clone() };
         skyward_sys::set_prop(READY, "1")?;
         let thread = thread::Builder::new()
@@ -99,7 +101,7 @@ impl Service {
                 served
             })
             .context("start the MTP thread")?;
-        Ok(Service { messages, stop, thread: Some(thread) })
+        Ok(Service { messages, stop, thread: Some(thread), offered: Vec::new() })
     }
 
     /// Whether the thread still serves; one that failed says why once
@@ -113,14 +115,23 @@ impl Service {
         Ok(())
     }
 
-    /// Offer `storage`, or none. Once this returns, nothing the computer
-    /// had under way in the storage offered before goes on: a transfer is
-    /// broken off and long work on files stops.
-    pub fn offer(&self, storage: Option<Storage>) -> Result<()> {
+    /// Offer `storages`, the first of them first. Once this returns,
+    /// nothing the computer had under way in a storage offered before and
+    /// not now goes on: a transfer is broken off and long work on files
+    /// stops. Work in the storages that stay goes on.
+    pub fn offer(&mut self, storages: Vec<Storage>) -> Result<()> {
+        if storages == self.offered {
+            return Ok(());
+        }
+        let takes = self.offered.iter().any(|was| !storages.iter().any(|s| s.top == was.top));
         let (done, given) = mpsc::channel();
-        self.stop.store(true, Ordering::Relaxed);
-        self.send(Message::Offer(storage, done))?;
-        given.recv_timeout(GIVE_BACK).map_err(|_| anyhow!("the MTP thread has not let go of the storage"))
+        if takes {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        self.send(Message::Offer(storages.clone(), takes, done))?;
+        given.recv_timeout(GIVE_BACK).map_err(|_| anyhow!("the MTP thread has not let go of the storage"))?;
+        self.offered = storages;
+        Ok(())
     }
 
     /// The zone the times of files are told in.
@@ -186,8 +197,8 @@ fn serve(port: &mut Port, mut r: Responder, mut mail: Mailbox) -> Result<()> {
 fn attend(port: &mut Port, r: &mut Responder, mail: &mut Mailbox, transaction: u32) -> Result<bool> {
     while let Some(message) = mail.pending.pop_front() {
         match message {
-            Message::Offer(storage, done) => {
-                let told = r.offer(storage).context("offer the storage")?;
+            Message::Offer(storages, _, done) => {
+                let told = r.offer(storages).context("offer the storages")?;
                 mail.stop.store(false, Ordering::Relaxed);
                 for e in told {
                     port.event(e.code, transaction, e.param)?;

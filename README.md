@@ -119,6 +119,8 @@ Settings at it. A swipe across goes from one to the other.
 - Wireless adb, with the `adb connect` line also shown as a QR code
 - The file manager tells a file's SHA-256 and extracts a zip into a folder
   beside it
+- File transfer offers the SD card and a USB drive as storages of their own
+  beside internal storage, read only, as they are mounted
 - An SD card and a USB drive on OTG as places of their own; a USB mouse and
   keyboard work the pages
 - Wi-Fi with a random MAC address and auto-join per network, and a page of the

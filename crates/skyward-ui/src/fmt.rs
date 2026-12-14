@@ -1217,6 +1217,15 @@ pub fn storage_name(l: Lang) -> &'static str {
     l.pick(texts::transfer::STORAGE_NAME)
 }
 
+/// What a computer calls the USB drive or the SD card offered for file
+/// transfer.
+pub fn drive_name(l: Lang, place: crate::app::Place) -> &'static str {
+    l.pick(match place {
+        crate::app::Place::SdCard => texts::place::SD_CARD,
+        _ => texts::place::USB_DRIVE,
+    })
+}
+
 /// File transfer kept internal storage from work that needed it back, as
 /// the system says why.
 pub fn transfer_kept(l: Lang, why: &str) -> String {

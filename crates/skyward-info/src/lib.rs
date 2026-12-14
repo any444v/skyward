@@ -302,8 +302,11 @@ pub fn collect(cfg: &DeviceConfig) -> Result<DeviceInfo> {
 /// cannot be read, as the pages do when they come up.
 pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<DeviceInfo> {
     let d = &cfg.display;
+    let verified = skyward_block::boot_param("androidboot.verifiedbootstate")?;
     let unlocked = match skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref() {
-        None => None,
+        // A bootloader that names no state of the device says orange only
+        // when it is unlocked.
+        None => (verified.as_deref() == Some("orange")).then_some(true),
         Some("locked") => Some(false),
         Some("unlocked") => Some(true),
         Some(other) => bail!("androidboot.vbmeta.device_state {other:?}"),
@@ -329,7 +332,7 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
         battery,
         slot: skyward_vab::current_slot()?,
         snapshot: skyward_vab::snapshot_state()?,
-        boot: Boot { unlocked, verified: skyward_block::boot_param("androidboot.verifiedbootstate")? },
+        boot: Boot { unlocked, verified },
     })
 }
 
@@ -396,10 +399,7 @@ impl SystemProps {
         if !skyward_config::ramdisk::in_recovery() {
             return Ok(SystemProps::Running);
         }
-        let read = match skyward_vab::current_slot()? {
-            Some(slot) => installed_props(slot),
-            None => Ok(HashMap::new()),
-        };
+        let read = installed_props(skyward_vab::booted_slot()?);
         let why = read.as_ref().err().map(|e| format!("{e:#}"));
         if PROPS_UNREAD.lock().expect("nothing panics while it is held").untold(why.as_deref()) {
             skyward_sys::kmsg(&format!("the installed system's properties could not be read, and the phone's details go without them: {}", why.unwrap_or_default()))?;
@@ -535,11 +535,24 @@ fn kernel_release() -> Result<String> {
     Ok(release.to_str().context("kernel release is not UTF-8")?.to_string())
 }
 
+/// A battery's design capacity in µAh. The Redmi Note 6 Pro's battery
+/// supply says it in mAh, 4000, where its fuel gauge says 4000000; no
+/// phone's battery holds as little as 100 mAh or as much as 100 Ah.
+fn micro_amp_hours(design: u64) -> u64 {
+    if design < 100_000 { design * 1000 } else { design }
+}
+
+/// How much the phone stores: the whole of the disk userdata is on, which
+/// holds whatever else its owner has made room for beside it, as the
+/// Redmi Note 6 Pro's postmarketOS partition.
 fn storage() -> Result<Storage> {
     let link = Path::new(skyward_block::BY_NAME).join("userdata");
     let dev = fs::canonicalize(&link).with_context(|| format!("resolve {}", link.display()))?;
     let name = dev.file_name().ok_or_else(|| anyhow!("{} has no device name", dev.display()))?;
-    let sectors: u64 = parse(&read(Path::new(SYS_BLOCK).join(name).join("size"))?, "block size")?;
+    let part = fs::canonicalize(Path::new(SYS_BLOCK).join(name)).with_context(|| format!("resolve {}", dev.display()))?;
+    // A partition's folder is in its disk's, which says the disk's size.
+    let disk = if part.join("partition").exists() { part.parent().ok_or_else(|| anyhow!("{} has no disk", part.display()))?.to_path_buf() } else { part };
+    let sectors: u64 = parse(&read(disk.join("size"))?, "block size")?;
     let data = Path::new("/data");
     let free = if is_mountpoint(data)? { Some(skyward_block::mount::space(data).context("read the room in /data")?.free) } else { None };
     Ok(Storage { total: sectors * 512, free })
@@ -595,7 +608,7 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         temp: parse_opt(dir.join("temp"), "temp")?,
         health: read_opt(dir.join("health"))?,
         cycles: parse_opt(dir.join("cycle_count"), "cycle_count")?,
-        design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?,
+        design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?.map(micro_amp_hours),
         full: parse_opt(dir.join("charge_full"), "charge_full")?,
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
@@ -627,6 +640,12 @@ fn said_online(read: std::io::Result<String>) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_design_capacity_said_in_milliamp_hours_is_read_in_micro() {
+        assert_eq!(micro_amp_hours(4000), 4_000_000, "the Note 6 Pro's battery supply");
+        assert_eq!(micro_amp_hours(4_000_000), 4_000_000, "its fuel gauge, and every other phone's");
+    }
 
     #[test]
     fn cpulist_ranges_and_singles() {

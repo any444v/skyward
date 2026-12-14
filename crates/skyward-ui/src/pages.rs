@@ -1,7 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
-    Menu, Missing, Part, Pick, Place, Region, Rows,
+    Menu, Missing, Part, Pick, Place, Region, Rows, SD_CARD, USB_DRIVE,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
@@ -390,13 +390,45 @@ pub fn settings(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
     ]);
     out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
-    y = widgets::section(&mut c, t, f, general.bottom, "USB");
+    // Where screenshots go: the places a phone can have.
+    y = widgets::section(&mut c, t, f, general.bottom, l.pick(texts::settings::SCREENSHOTS));
+    let mut places = vec![Place::Storage, Place::UsbDrive];
+    if s.sd_slot {
+        places.push(Place::SdCard);
+    }
+    let rows: Vec<Row> = places
+        .iter()
+        .map(|&p| {
+            let row = Row::new(place_name(l, p)).trail(Trail::Check(s.screenshots_to == p));
+            if p == Place::Storage { row } else { row.subtitle(drive_standing(l, s, p)) }
+        })
+        .collect();
+    let shots = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&shots.rows, &places.iter().map(|&p| Action::ScreenshotsTo(p)).collect::<Vec<_>>()));
+    y = widgets::footnote(&mut c, t, f, shots.bottom, l.pick(texts::settings::SCREENSHOTS_NOTE));
+    y = widgets::section(&mut c, t, f, y, "USB");
     let usb = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::settings::FILE_TRANSFER)).icon(BLUE, Icon::Usb).trail(Trail::Switch(s.file_transfer))]);
     out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
     y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
+    if s.charge_limit {
+        y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::BATTERY));
+        // While a charger is plugged in, how fast it charges now.
+        let now = cx.info.battery.as_ref().filter(|b| b.plugged).map(|b| {
+            let mut said: Vec<String> = b.current.map(fmt::amps).into_iter().collect();
+            said.extend(b.input_voltage.map(fmt::volts));
+            said.join(" · ")
+        });
+        let mut row = Row::new(l.pick(texts::settings::FAST_CHARGING)).icon(GREEN, Icon::Battery).trail(Trail::Switch(s.fast_charging));
+        if let Some(now) = now.as_deref().filter(|n| !n.is_empty()) {
+            row = row.subtitle(now);
+        }
+        let charging = widgets::list(&mut c, t, f, y, &[row]);
+        out.extend(hits(&charging.rows, &[Action::Toggle(Switch::FastCharging)]));
+        y = widgets::footnote(&mut c, t, f, charging.bottom, l.pick(texts::settings::FAST_CHARGING_NOTE));
+    }
     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
     let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
     out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
@@ -456,7 +488,44 @@ pub fn mount(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
 
-    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::mount::PARTITIONS));
+    // The USB drive and the SD card, each with a switch while it is in.
+    let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::mount::REMOVABLE));
+    let mut places = vec![Place::UsbDrive];
+    if s.sd_slot {
+        places.push(Place::SdCard);
+    }
+    let subs: Vec<&str> = places
+        .iter()
+        .map(|&place| match (s.drive(place), place) {
+            (Some(UsbDrive::Shown), Place::SdCard) => SD_CARD,
+            (Some(UsbDrive::Shown), _) => USB_DRIVE,
+            (Some(UsbDrive::Unmounted), _) => l.pick(texts::mount::NOT_MOUNTED),
+            (Some(UsbDrive::Unreadable(_)), Place::SdCard) => l.pick(texts::sd_card::UNREADABLE),
+            (Some(UsbDrive::Unreadable(_)), _) => l.pick(texts::usb_drive::UNREADABLE),
+            (None, Place::SdCard) => l.pick(texts::sd_card::WANTED),
+            (None, _) => l.pick(texts::usb_drive::WANTED),
+        })
+        .collect();
+    let rows: Vec<Row> = places
+        .iter()
+        .zip(&subs)
+        .map(|(&place, sub)| {
+            let trail = match s.drive(place) {
+                Some(drive) => Trail::Switch(*drive == UsbDrive::Shown),
+                None => Trail::None,
+            };
+            Row::new(place_name(l, place)).subtitle(sub).trail(trail)
+        })
+        .collect();
+    let drives = widgets::list(&mut c, t, f, y, &rows);
+    for (&rect, &place) in drives.rows.iter().zip(&places) {
+        if s.drive(place).is_some() {
+            out.push(Hit { rect, action: Action::DriveToggle(place) });
+        }
+    }
+    let y = widgets::footnote(&mut c, t, f, drives.bottom, l.pick(texts::mount::REMOVABLE_NOTE));
+
+    let y = widgets::section(&mut c, t, f, y, l.pick(texts::mount::PARTITIONS));
     let bottom = match &s.mounts {
         Err(why) => {
             let y = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::mount::UNREADABLE)).trail(Trail::None)]).bottom;
@@ -656,6 +725,12 @@ pub fn specs(cx: &Ctx) -> Frame {
         }
         if let Some(v) = b.voltage {
             rows.push((l.pick(texts::specs::VOLTAGE), fmt::volts(v)));
+        }
+        if let Some(v) = b.current {
+            rows.push((l.pick(texts::specs::CURRENT), fmt::amps(v)));
+        }
+        if let Some(v) = b.input_voltage.filter(|_| b.plugged) {
+            rows.push((l.pick(texts::specs::CHARGER_VOLTAGE), fmt::volts(v)));
         }
         y = widgets::info_card(&mut c, t, f, y + gap, &rows);
     }
@@ -904,12 +979,14 @@ pub fn install(cx: &Ctx) -> Frame {
     let usb = match &cx.state.usb_drive {
         Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_USB_DRIVE,
         Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
+        Some(UsbDrive::Unmounted) => texts::mount::NOT_MOUNTED,
         None => texts::usb_drive::WANTED,
     };
     // A phone with a slot for an SD card installs from a card in it too.
     let sd = match &cx.state.sd_card {
         Some(UsbDrive::Shown) => texts::install::CHOOSE_ON_SD_CARD,
         Some(UsbDrive::Unreadable(_)) => texts::sd_card::UNREADABLE,
+        Some(UsbDrive::Unmounted) => texts::mount::NOT_MOUNTED,
         None => texts::sd_card::WANTED,
     };
     rows.push(Row::new(install_title(l, Source::File(Place::Storage))).icon(BLUE, Icon::Phone).subtitle(l.pick(storage)));
@@ -966,6 +1043,19 @@ fn place_name(l: Lang, place: Place) -> &'static str {
         Place::Storage => texts::place::STORAGE,
         Place::UsbDrive => texts::place::USB_DRIVE,
         Place::SdCard => texts::place::SD_CARD,
+    })
+}
+
+/// How the USB drive or the SD card stands, as a place to save to says
+/// under its name.
+fn drive_standing(l: Lang, s: &State, place: Place) -> &'static str {
+    l.pick(match (s.drive(place), place) {
+        (Some(UsbDrive::Shown), _) => texts::backup::CONNECTED,
+        (Some(UsbDrive::Unmounted), _) => texts::mount::NOT_MOUNTED,
+        (Some(UsbDrive::Unreadable(_)), Place::SdCard) => texts::sd_card::UNREADABLE,
+        (Some(UsbDrive::Unreadable(_)), _) => texts::usb_drive::UNREADABLE,
+        (None, Place::SdCard) => texts::sd_card::WANTED,
+        (None, _) => texts::usb_drive::WANTED,
     })
 }
 
@@ -1875,16 +1965,7 @@ pub fn backup(cx: &Ctx) -> Frame {
         (false, _) if s.data == Data::Erased => l.pick(texts::data::ERASED).to_string(),
         (false, _) => l.pick(texts::decrypt::NEEDED).to_string(),
     };
-    let usb = l.pick(match &s.usb_drive {
-        Some(UsbDrive::Shown) => texts::backup::CONNECTED,
-        Some(UsbDrive::Unreadable(_)) => texts::usb_drive::UNREADABLE,
-        None => texts::usb_drive::WANTED,
-    });
-    let sd = l.pick(match &s.sd_card {
-        Some(UsbDrive::Shown) => texts::backup::CONNECTED,
-        Some(UsbDrive::Unreadable(_)) => texts::sd_card::UNREADABLE,
-        None => texts::sd_card::WANTED,
-    });
+    let (usb, sd) = (drive_standing(l, s, Place::UsbDrive), drive_standing(l, s, Place::SdCard));
     let mut rows = vec![
         Row::new(place_name(l, Place::Storage)).subtitle(&storage).trail(Trail::Check(s.backup_to == Place::Storage)),
         Row::new(place_name(l, Place::UsbDrive)).subtitle(usb).trail(Trail::Check(s.backup_to == Place::UsbDrive)),
@@ -2427,14 +2508,47 @@ pub fn filesystems(cx: &Ctx) -> Frame {
         }
         Some(Ok(rows)) if rows.is_empty() => widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::filesystems::NONE)).trail(Trail::None)]).bottom,
         Some(Ok(rows)) => {
-            let subs: Vec<String> = rows.iter().map(|r| format!("{} · {}", fs_held(l, r, &s.data), fmt::bytes(r.size))).collect();
-            let shown: Vec<Row> = rows.iter().zip(&subs).map(|(r, sub)| Row::new(&r.name).subtitle(sub)).collect();
-            let list = widgets::list(&mut c, t, f, y, &shown);
-            out.extend(hits(&list.rows, &(0..rows.len()).map(Action::OpenFilesystem).collect::<Vec<_>>()));
-            widgets::footnote(&mut c, t, f, list.bottom, l.pick(texts::filesystems::NOTE))
+            // The phone's partitions, then the USB drive and the SD card
+            // that are in, under a section of their own.
+            let mut y = y;
+            let mut bottom = y;
+            for removable in [false, true] {
+                let listed: Vec<usize> = (0..rows.len()).filter(|&k| rows[k].place.is_some() == removable).collect();
+                if listed.is_empty() {
+                    continue;
+                }
+                if removable {
+                    y = widgets::section(&mut c, t, f, bottom, l.pick(texts::mount::REMOVABLE));
+                }
+                let subs: Vec<String> = listed.iter().map(|&k| format!("{} · {}", fs_held(l, &rows[k], &s.data), fmt::bytes(rows[k].size))).collect();
+                let shown: Vec<Row> = listed.iter().zip(&subs).map(|(&k, sub)| Row::new(fs_name(l, &rows[k])).subtitle(sub)).collect();
+                let list = widgets::list(&mut c, t, f, y, &shown);
+                out.extend(hits(&list.rows, &listed.iter().map(|&k| Action::OpenFilesystem(k)).collect::<Vec<_>>()));
+                bottom = widgets::footnote(&mut c, t, f, list.bottom, l.pick(if removable { texts::filesystems::REMOVABLE_NOTE } else { texts::filesystems::NOTE }));
+            }
+            bottom
         }
     };
     Frame::new(t, fit(c, t, bottom), out, l.pick(texts::page::FILESYSTEMS), top)
+}
+
+/// What partition work calls what it goes through: a partition by its
+/// name, the USB drive or the SD card by its place.
+fn item_name(l: Lang, name: &str) -> &str {
+    match name {
+        "usb_drive" => place_name(l, Place::UsbDrive),
+        "sd_card" => place_name(l, Place::SdCard),
+        _ => name,
+    }
+}
+
+/// What the filesystem page calls a row: a partition by its name, a drive
+/// by its place.
+fn fs_name(l: Lang, row: &FsRow) -> &str {
+    match row.place {
+        Some(place) => place_name(l, place),
+        None => &row.name,
+    }
 }
 
 /// What a partition holds, as its row and page name it: the data
@@ -2492,7 +2606,11 @@ pub fn filesystem(cx: &Ctx) -> Frame {
     let (label, danger) = confirm_label(Confirm::Filesystem, s);
     let track = widgets::confirm(&mut c, t, f, y + t.m.dp(24.0), label, danger, s.confirm);
     out.push(Hit { rect: track, action: Action::Confirm(Confirm::Filesystem) });
-    Frame::new(t, fit(c, t, track.y + track.h), out, partition_title(l, &row.name), top)
+    let title = match row.place {
+        Some(place) => place_name(l, place),
+        None => partition_title(l, &row.name),
+    };
+    Frame::new(t, fit(c, t, track.y + track.h), out, title, top)
 }
 
 /// The title of the page of a partition the filesystem page lists.
@@ -2512,6 +2630,7 @@ fn remade(row: &FsRow, s: &State) -> String {
     match (row.name == DATA_PARTITION, s.cache_partition) {
         (true, true) => s.lang.pick(texts::filesystems::FORMATS_DATA_AND_CACHE).into(),
         (true, false) => s.lang.pick(texts::filesystems::FORMATS_DATA).into(),
+        (false, _) if row.place.is_some() => s.lang.pick(texts::filesystems::ERASES_DRIVE).into(),
         (false, _) => texts::filesystems::formats(s.lang, &row.name),
     }
 }
@@ -2569,7 +2688,7 @@ pub fn part_work(cx: &Ctx) -> Frame {
             .zip(&states)
             .zip(&held)
             .map(|(((name, _), state), held)| {
-                let row = Row::new(name).trail(Trail::Text(state));
+                let row = Row::new(item_name(l, name)).trail(Trail::Text(state));
                 match held {
                     Some(fs) => row.subtitle(fs),
                     None => row,
@@ -2595,7 +2714,7 @@ pub fn part_work(cx: &Ctx) -> Frame {
     }
     for (name, state) in &work.items {
         if let ItemState::Ended(ItemEnd::Failed(Some(why))) = state {
-            notes.push(texts::common::with_reason(l, verb.failed_on(l, name), why));
+            notes.push(texts::common::with_reason(l, verb.failed_on(l, item_name(l, name)), why));
         }
     }
     for note in &notes {
@@ -3203,6 +3322,7 @@ pub fn choose(cx: &Ctx, place: Place) -> Frame {
             unreadable = texts::choose::usb_drive_format(l, why);
             Some((l.pick(texts::usb_drive::UNREADABLE), unreadable.as_str()))
         }
+        (_, Some(UsbDrive::Unmounted)) => Some((l.pick(texts::mount::NOT_MOUNTED), l.pick(texts::mount::DRIVE_FIRST))),
         (Place::SdCard, None) => Some((l.pick(texts::choose::NO_SD_CARD), l.pick(texts::choose::INSERT_SD_CARD))),
         (Place::SdCard, Some(UsbDrive::Unreadable(why))) => {
             unreadable = texts::choose::sd_card_format(l, why);
@@ -3401,6 +3521,7 @@ pub fn folder_menu(t: &Theme, f: &Fonts, s: &State) -> Menu {
             Action::TickEntries => l.pick(texts::files::TICK),
             Action::NewFolder => l.pick(texts::files::NEW_FOLDER),
             Action::NewFile => l.pick(texts::files::NEW_FILE),
+            Action::GoTo(place) => place_name(l, *place),
             other => unreachable!("{other:?} is not in the folder's list"),
         })
         .collect();

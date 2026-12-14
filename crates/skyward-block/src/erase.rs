@@ -73,6 +73,39 @@ pub fn make(device: &Path, filesystem: &str, extras: &[String], casefold: bool) 
     Ok(())
 }
 
+/// The filesystems a USB drive or an SD card is made afresh as, which the
+/// phone's own system makes on one and every computer reads.
+pub const REMOVABLE: [&str; 2] = ["vfat", "exfat"];
+
+/// Make `filesystem`, one of [`REMOVABLE`], on `device`, a USB drive's or an
+/// SD card's: exFAT, or FAT as Android's vold makes it. FAT is FAT32 where
+/// the drive is large enough, with newfs_msdos's own cluster size, or 4 KiB
+/// ones where that leaves too few of them; a drive too small for FAT32
+/// takes what newfs_msdos picks.
+pub fn make_removable(device: &Path, filesystem: &str) -> Result<()> {
+    let device = tools::path(device)?;
+    let (program, tries): (&str, Vec<Vec<&str>>) = match filesystem {
+        "vfat" => ("newfs_msdos", vec![vec!["-F", "32"], vec!["-F", "32", "-c", "8"], vec![]]),
+        "exfat" => ("mkfs.exfat", vec![vec![]]),
+        other => bail!("a drive is not made as {other}"),
+    };
+    let tool = tools::find(program)?;
+    let mut failed = Vec::new();
+    for options in tries {
+        let mut args: Vec<String> = options.iter().map(|o| o.to_string()).collect();
+        if program == "newfs_msdos" {
+            args.extend(["-O", "android", "-A"].map(String::from));
+        }
+        args.push(device.clone());
+        let ran = tool.run(&args)?;
+        if ran.status == 0 {
+            return Ok(());
+        }
+        failed.push(format!("{} ended with {}: {}", tool.describe(&args), ran.status, ran.said.trim()));
+    }
+    bail!("{}", failed.join("; "))
+}
+
 /// The program that makes a filesystem and its options, as a phone's own
 /// recovery runs it: f2fs with Android's defaults and quota by project,
 /// case folded where asked, compression where the table asks for it, and

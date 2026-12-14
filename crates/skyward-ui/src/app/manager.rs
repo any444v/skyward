@@ -9,6 +9,18 @@ pub const USB_DRIVE: &str = "/mnt/usb";
 /// Where the SD card in the phone's slot is shown.
 pub const SD_CARD: &str = "/mnt/sd";
 
+/// Where internal storage shows once it is open.
+pub const STORAGE_TOP: &str = "/sdcard";
+
+/// Where the file manager finds the top of `place`.
+pub fn place_top(place: Place) -> &'static str {
+    match place {
+        Place::Storage => STORAGE_TOP,
+        Place::UsbDrive => USB_DRIVE,
+        Place::SdCard => SD_CARD,
+    }
+}
+
 /// What a USB drive plugged in that cannot be read is said to be, and what
 /// is asked for while none is plugged in.
 pub const USB_DRIVE_UNREADABLE: Text = texts::usb_drive::UNREADABLE;
@@ -39,6 +51,9 @@ pub enum UsbDrive {
     Shown,
     /// Nothing on it could be read: why.
     Unreadable(String),
+    /// In, and unmounted on the mount page; it stays so until mounted
+    /// there again, or taken out and put back.
+    Unmounted,
 }
 
 /// What can be done with an entry picked in the file manager.
@@ -482,6 +497,8 @@ impl App {
                 return vec![self.find_backups()];
             }
             Screen::Restore => return vec![self.find_backups()],
+            // The filesystem page lists the drives that are in.
+            Screen::Filesystems => return vec![Effect::ReadFilesystems],
             _ => {}
         }
         let page = Screen::Choose(place);
@@ -644,6 +661,17 @@ mod tests {
         let unreadable = Some(UsbDrive::Unreadable("sdg holds no filesystem the kernel reads".into()));
         assert!(app.set_usb_drive(unreadable).is_empty(), "another page reads nothing");
         assert!(tap_at(&mut app, &f, &i, Action::Open(page), 1000).is_empty(), "nothing on the drive can be read");
+    }
+
+    #[test]
+    fn the_folder_menu_goes_to_the_top_of_each_place_that_can_be_read() {
+        let mut app = App::new(Screen::Files, W, H, PPD);
+        let places = |app: &App| -> Vec<Action> { app.state.folder_menu_items().into_iter().filter(|a| matches!(a, Action::GoTo(_))).collect() };
+        assert!(places(&app).is_empty(), "nothing open, nowhere to go");
+        app.set_sd_card(Some(UsbDrive::Shown));
+        app.set_usb_drive(Some(UsbDrive::Unmounted));
+        assert_eq!(places(&app), [Action::GoTo(Place::SdCard)], "an unmounted drive is not gone to");
+        assert_eq!(app.act(Action::GoTo(Place::SdCard), 0), vec![Effect::ReadDir(SD_CARD.into())]);
     }
 
     #[test]

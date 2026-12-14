@@ -284,6 +284,12 @@ pub enum Action {
     Slider(Slider),
     /// Mount or unmount the mount page's partition at this index.
     MountToggle(usize),
+    /// Mount or unmount the USB drive or the SD card.
+    DriveToggle(Place),
+    /// The file manager goes to the top of a place, from its folder's list.
+    GoTo(Place),
+    /// Choose where screenshots go.
+    ScreenshotsTo(Place),
     /// A swipe-to-confirm track; dragging the knob to the far end confirms.
     Confirm(Confirm),
     /// The pattern grid on the unlock page.
@@ -504,6 +510,8 @@ pub enum Shot {
     /// Into the recovery's own memory, to go into the gallery's once the
     /// owner's storage opens.
     Held,
+    /// Into the screenshots folder of a USB drive or an SD card.
+    Drive(Place),
 }
 
 /// Work the runtime carries out on the UI's behalf.
@@ -520,11 +528,13 @@ pub enum Effect {
     /// screenshots in the owner's shared storage where `storage` says it is
     /// open, and otherwise held until it is, telling how it went with
     /// [`App::screenshot_saved`].
-    Screenshot { storage: bool },
+    Screenshot { storage: bool, drive: Option<Place> },
     /// Offer internal storage to a computer over USB, or stop.
     FileTransfer(bool),
     /// Give a computer connected over USB a root shell over adb, or stop.
     Adb(bool),
+    /// Charge the battery as fast as the charger gives, or hold it down.
+    FastCharging(bool),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,
@@ -563,6 +573,8 @@ pub enum Effect {
     Mount(String),
     /// Unmount the slot's partition with this base name.
     Unmount(String),
+    /// Mount the USB drive or the SD card that is in, or unmount it.
+    MountDrive { place: Place, mount: bool },
     /// List the folder at this path for the file manager.
     ReadDir(String),
     /// List the folder at this path from the top of a place, to choose a

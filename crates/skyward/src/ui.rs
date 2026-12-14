@@ -473,17 +473,33 @@ fn export_logs(logs: &[Log], device: &str, into: &Path, zone: &TimeZone) -> Resu
 }
 
 /// Save `frame`, what the panel shows, as a picture named for when it was
-/// taken: into the gallery's screenshots where internal storage is open, as
-/// `storage` says, and otherwise into the recovery's own memory until it
-/// opens. Each is made as the system makes what it saves there.
-fn save_screenshot(frame: &Canvas, storage: bool, zone: &TimeZone) -> Result<Shot> {
+/// taken: into the screenshots folder of `drive`, a USB drive or an SD card
+/// shown, made writable while it is written; or into the gallery's
+/// screenshots where internal storage is open, as `storage` says, and
+/// otherwise into the recovery's own memory until it opens. Each is made as
+/// the system makes what it saves there.
+fn save_screenshot(frame: &Canvas, storage: bool, drive: Option<Place>, zone: &TimeZone) -> Result<Shot> {
+    if let Some(place) = drive {
+        let mut shot = Err(anyhow::anyhow!("the screenshot was not written"));
+        change_in(place, || {
+            shot = write_screenshot(frame, &in_place(place, SCREENSHOTS), Shot::Drive(place), zone);
+            Ok(())
+        })?;
+        return shot;
+    }
     let (folder, shot) = match storage {
         true => (Path::new(skyward_crypto::data::SDCARD).join(SCREENSHOTS), Shot::Album),
         false => (PathBuf::from(HELD_SCREENSHOTS), Shot::Held),
     };
+    write_screenshot(frame, &folder, shot, zone)
+}
+
+/// Write `frame` as a picture into `folder`, as the system makes what it
+/// saves there, telling the pages it went as `shot`.
+fn write_screenshot(frame: &Canvas, folder: &Path, shot: Shot, zone: &TimeZone) -> Result<Shot> {
     let there = folder.ancestors().find(|p| p.exists()).context("the root is always there")?;
     let ownership = ownership(there)?;
-    skyward_files::make_folders(&folder, ownership)?;
+    skyward_files::make_folders(folder, ownership)?;
     let path = folder.join(skyward_ui::fmt::screenshot_name(unix_ms_now()?, zone));
     let file = skyward_files::make_file(&path, ownership)?;
     let mut out = std::io::BufWriter::new(&file);
@@ -575,10 +591,9 @@ fn find_backups(app: &mut App, storage: bool, usb: bool, sd: bool, now: u64) {
     app.set_backups(found);
 }
 
-/// Change the backups kept in `place` as `change` does; a USB drive or an
-/// SD card, shown read-only, is made writable for it and read-only again
-/// after.
-fn change_backups(place: Place, change: impl FnOnce() -> Result<()>) -> Result<()> {
+/// Change what `place` holds as `change` does; a USB drive or an SD card,
+/// shown read-only, is made writable for it and read-only again after.
+fn change_in(place: Place, change: impl FnOnce() -> Result<()>) -> Result<()> {
     let Some(drive) = drive_at(place) else { return change() };
     skyward_block::mount::remount_writable(drive, true)?;
     let changed = change();
@@ -599,13 +614,13 @@ fn drive_at(place: Place) -> Option<&'static Path> {
 
 /// Delete the backup in `folder` of `place`.
 fn delete_backup(place: Place, folder: &Path) -> Result<()> {
-    change_backups(place, || fs::remove_dir_all(folder).with_context(|| format!("delete {}", folder.display())))
+    change_in(place, || fs::remove_dir_all(folder).with_context(|| format!("delete {}", folder.display())))
 }
 
 /// Call the backup in `folder` of `place` `name` and note `note` of it,
 /// either none for a backup with none. Its folder keeps its name.
 fn name_backup(place: Place, folder: &Path, name: Option<&str>, note: Option<&str>) -> Result<()> {
-    change_backups(place, || {
+    change_in(place, || {
         let manifest = skyward_backup::Manifest::call(folder, name, note)?;
         skyward_sys::kmsg(&format!("the backup in {} is called {:?}, with the note {:?}", folder.display(), manifest.name, manifest.note))
     })
@@ -653,11 +668,37 @@ fn unix_ms_now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).context("the clock is before 1970")?.as_millis() as i64)
 }
 
-/// The USB drive plugged in, or the SD card in the slot, and whether it is
-/// shown at [`USB_DRIVE`] or [`SD_CARD`] or why it could not be.
+/// The USB drive plugged in, or the SD card in the slot, and how it
+/// stands as the pages are told: shown at [`USB_DRIVE`] or [`SD_CARD`],
+/// unmounted there on the mount page, or why it could not be shown.
 struct Plugged {
     drive: Drive,
-    shown: Result<(), String>,
+    told: UsbDrive,
+}
+
+/// Where the drive of `place` is shown, and what it is called in the
+/// kernel's log.
+fn drive_place(place: Place) -> (&'static str, &'static str) {
+    match place {
+        Place::UsbDrive => (USB_DRIVE, "USB drive"),
+        Place::SdCard => (SD_CARD, "SD card"),
+        Place::Storage => unreachable!("internal storage is no drive"),
+    }
+}
+
+/// Show `drive` of `place` where it goes, as the pages are told it.
+fn show_drive(place: Place, drive: &Drive) -> Result<UsbDrive> {
+    let (at, what) = drive_place(place);
+    Ok(match usb::mount(drive, Path::new(at)) {
+        Ok((part, filesystem)) => {
+            skyward_sys::kmsg(&format!("{what} {part} shown at {at} as {filesystem}"))?;
+            UsbDrive::Shown
+        }
+        Err(e) => {
+            skyward_sys::kmsg(&format!("{what} {} not shown: {e:#}", drive.disk))?;
+            UsbDrive::Unreadable(format!("{e:#}"))
+        }
+    })
 }
 
 /// Look for the drive of `place`, the USB drive plugged in or the SD card
@@ -667,17 +708,17 @@ struct Plugged {
 /// the look before that is not shown yet. What the pages are told comes
 /// back when it changed.
 fn look_for_drive(place: Place, plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Result<Option<Option<UsbDrive>>> {
-    let (found, at, what) = match place {
-        Place::UsbDrive => (usb::drives()?, USB_DRIVE, "USB drive"),
-        Place::SdCard => (usb::sd_cards()?, SD_CARD, "SD card"),
-        Place::Storage => unreachable!("internal storage is no drive"),
+    let (at, what) = drive_place(place);
+    let found = match place {
+        Place::SdCard => usb::sd_cards()?,
+        _ => usb::drives()?,
     };
     let found = found.into_iter().find(Drive::ready);
     if let Some(p) = plugged {
         if found.is_some_and(|d| d.disk == p.drive.disk) {
             return Ok(None);
         }
-        if p.shown.is_ok() {
+        if p.told == UsbDrive::Shown {
             skyward_block::mount::umount_detach(Path::new(at))?;
         }
         skyward_sys::kmsg(&format!("{what} {} is gone", p.drive.disk))?;
@@ -693,21 +734,8 @@ fn look_for_drive(place: Place, plugged: &mut Option<Plugged>, seen: &mut Option
         *seen = Some(drive.disk.clone());
         return Ok(None);
     }
-    let shown = match usb::mount(&drive, Path::new(at)) {
-        Ok((part, filesystem)) => {
-            skyward_sys::kmsg(&format!("{what} {part} shown at {at} as {filesystem}"))?;
-            Ok(())
-        }
-        Err(e) => {
-            skyward_sys::kmsg(&format!("{what} {} not shown: {e:#}", drive.disk))?;
-            Err(format!("{e:#}"))
-        }
-    };
-    let told = match &shown {
-        Ok(()) => UsbDrive::Shown,
-        Err(why) => UsbDrive::Unreadable(why.clone()),
-    };
-    *plugged = Some(Plugged { drive, shown });
+    let told = show_drive(place, &drive)?;
+    *plugged = Some(Plugged { drive, told: told.clone() });
     *seen = None;
     Ok(Some(Some(told)))
 }
@@ -951,7 +979,7 @@ fn part_stop(stop: partwork::Stop) -> PartStop {
 /// it, and where the table lists one, it is that. /metadata keeps the key
 /// the data partition opens with, which making it afresh would lose, so it
 /// is offered no other.
-fn read_filesystems() -> Result<Vec<FsRow>> {
+fn read_filesystems(drives: &[(Place, &Drive)]) -> Result<Vec<FsRow>> {
     let mut rows = Vec::new();
     for (name, point) in [(DATA_PARTITION, "/data"), ("metadata", "/metadata"), ("cache", "/cache")] {
         let entries = fstab::read(point)?;
@@ -974,9 +1002,31 @@ fn read_filesystems() -> Result<Vec<FsRow>> {
             (_, None) if listed.len() > 1 => listed,
             (_, None) => Vec::new(),
         };
-        rows.push(FsRow { name: name.to_string(), mount_point: point.to_string(), filesystem, size, others });
+        rows.push(FsRow { name: name.to_string(), mount_point: point.to_string(), filesystem, size, others, place: None });
+    }
+    // The USB drive and the SD card that are in, each made afresh as
+    // either filesystem a computer reads.
+    for &(place, drive) in drives {
+        let device = drive.device();
+        let filesystem = probe::filesystem(&device)?;
+        let others = skyward_block::erase::REMOVABLE.iter().filter(|&&fs| filesystem.as_deref() != Some(fs)).map(|fs| fs.to_string()).collect();
+        let size = skyward_block::size_bytes(&tools_path(&device)?)?;
+        rows.push(FsRow { name: drive_name(place).into(), mount_point: drive_place(place).0.into(), filesystem, size, others, place: Some(place) });
     }
     Ok(rows)
+}
+
+/// What the filesystem page names the drive of `place` by.
+fn drive_name(place: Place) -> &'static str {
+    match place {
+        Place::SdCard => "sd_card",
+        _ => "usb_drive",
+    }
+}
+
+/// `device` as the programs are given it.
+fn tools_path(device: &Path) -> Result<String> {
+    skyward_block::tools::path(device)
 }
 
 /// The filesystem page's partition `name` for its work: the data partition,
@@ -1358,6 +1408,9 @@ struct Pages<'a> {
     /// storage while that is open; one that does not start says why on
     /// screen, and the recovery carries on.
     transfer: Option<Transfer>,
+    /// The battery's limit on its charge current, where fast charging can
+    /// be turned off.
+    charging: Option<crate::charging::Charging>,
     /// A sideload has the port, which goes back to rest once it ends.
     sideloading: bool,
     misc: PathBuf,
@@ -1431,6 +1484,11 @@ struct Pages<'a> {
     seen: Option<String>,
     card: Option<Plugged>,
     card_seen: Option<String>,
+    /// The drive the filesystem page has work on, shown again once it ends.
+    drive_work: Option<Place>,
+    /// What the pages are to be told of the drives besides what the looks
+    /// for them find.
+    drive_back: Vec<(Place, Option<UsbDrive>)>,
     drive_at: Instant,
 }
 
@@ -1616,6 +1674,19 @@ impl<'a> Pages<'a> {
         if app.state.sd_slot {
             skyward_sys::kmsg("the phone has a slot for an SD card")?;
         }
+        // Fast charging goes off as the settings have it, where the battery
+        // lets its charge current be held down.
+        let charging = crate::charging::Charging::find().unwrap_or_else(|e| {
+            let _ = skyward_sys::kmsg(&format!("the battery's charge current can't be read: {e:#}"));
+            None
+        });
+        app.state.charge_limit = charging.is_some();
+        if let Some(charging) = &charging
+            && !app.state.fast_charging
+            && let Err(e) = charging.set(false)
+        {
+            skyward_sys::kmsg(&format!("fast charging did not go off: {e:#}"))?;
+        }
         // The second system's work; the systems are read at once, for the home
         // page to name the one that starts, once a switch cut off before is
         // finished.
@@ -1667,6 +1738,7 @@ impl<'a> Pages<'a> {
             fastboot,
             port_at,
             transfer,
+            charging,
             sideloading: false,
             misc: bcb::misc(),
             kept: request.work.lasts(),
@@ -1703,6 +1775,8 @@ impl<'a> Pages<'a> {
             seen: None,
             card: None,
             card_seen: None,
+            drive_work: None,
+            drive_back: Vec::new(),
             drive_at: Instant::now(),
         })
     }
@@ -1893,7 +1967,7 @@ impl<'a> Pages<'a> {
             self.readings.ask();
             self.asked = Some(Instant::now());
         }
-        let mut drive_told = Vec::new();
+        let mut drive_told = std::mem::take(&mut self.drive_back);
         if self.drive_at.elapsed().as_secs() >= 1 {
             if let Some(told) = look_for_drive(Place::UsbDrive, &mut self.plugged, &mut self.seen)? {
                 drive_told.push((Place::UsbDrive, told));
@@ -2424,6 +2498,17 @@ impl Pages<'_> {
                     }
                     self.app.part_work_ended(done.map_err(part_stop), now);
                     parted = true;
+                    // A drive worked on is shown again.
+                    if let Some(place) = self.drive_work.take() {
+                        let plugged = match place {
+                            Place::SdCard => &mut self.card,
+                            _ => &mut self.plugged,
+                        };
+                        if let Some(p) = plugged {
+                            p.told = show_drive(place, &p.drive)?;
+                            self.drive_back.push((place, Some(p.told.clone())));
+                        }
+                    }
                 }
             }
         }
@@ -2830,6 +2915,33 @@ impl Pages<'_> {
 
 /// What comes in to the pages, and what they ask for in answer.
 impl Pages<'_> {
+    /// Mount the drive of `place` that is in, as the mount page asked, or
+    /// unmount it: it stays unmounted until mounted again, or taken out and
+    /// put back. One a backup or restore may be using stays as it is.
+    fn mount_drive(&mut self, place: Place, mount: bool, now: u64) -> Result<Vec<Effect>> {
+        let plugged = match place {
+            Place::SdCard => &mut self.card,
+            _ => &mut self.plugged,
+        };
+        let Some(p) = plugged else { return Ok(Vec::new()) };
+        let (at, what) = drive_place(place);
+        if mount {
+            p.told = show_drive(place, &p.drive)?;
+        } else {
+            if self.backuper.is_some() {
+                self.app.report("A backup or restore may be using it; unmount it once that ends", now);
+                return Ok(Vec::new());
+            }
+            if p.told == UsbDrive::Shown {
+                skyward_block::mount::umount_detach(Path::new(at))?;
+                skyward_sys::kmsg(&format!("{what} {} unmounted from {at}, as the mount page asked", p.drive.disk))?;
+            }
+            p.told = UsbDrive::Unmounted;
+        }
+        let told = p.told.clone();
+        Ok(self.app.set_drive(place, Some(told)))
+    }
+
     /// Hand the pages what came in since the last turn: the first page
     /// showing, a USB drive plugged in or pulled out, what programs asked on
     /// the recovery socket, each answered as the recovery stands when its
@@ -2929,9 +3041,12 @@ impl Pages<'_> {
             Effect::Ticks => self.ticks()?,
             // The panel shows the last frame drawn, which is what is
             // saved; one that cannot be is the page's to report.
-            Effect::Screenshot { storage } => {
+            Effect::Screenshot { storage, drive } => {
+                // A backup or restore may be writing to the drive, which
+                // is made read-only again after a screenshot.
+                let drive = drive.filter(|_| self.backuper.is_none());
                 let t0 = Instant::now();
-                let saved = save_screenshot(&self.screen, storage, self.app.state.zone()).map_err(|e| format!("{e:#}"));
+                let saved = save_screenshot(&self.screen, storage, drive, self.app.state.zone()).map_err(|e| format!("{e:#}"));
                 eprintln!("screenshot {saved:?} in {} ms", t0.elapsed().as_millis());
                 self.app.screenshot_saved(saved, now);
             }
@@ -3002,7 +3117,14 @@ impl Pages<'_> {
             Effect::Relabel => self.relabel(now)?,
             Effect::StopRelabel => self.relabeler.as_ref().context("there is no relabeling to stop")?.stop(),
             // Partitions that cannot be read are the page's to say.
-            Effect::ReadFilesystems => self.app.set_filesystems(read_filesystems().map_err(|e| format!("{e:#}"))),
+            Effect::ReadFilesystems => {
+                let drives: Vec<(Place, &Drive)> = [(Place::UsbDrive, &self.plugged), (Place::SdCard, &self.card)]
+                    .into_iter()
+                    .filter_map(|(place, p)| p.as_ref().map(|p| (place, &p.drive)))
+                    .collect();
+                let read = read_filesystems(&drives).map_err(|e| format!("{e:#}"));
+                self.app.set_filesystems(read);
+            }
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify, name, note } => self.back_up(parts, place, compress, verify, (name, note), now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
@@ -3156,9 +3278,17 @@ impl Pages<'_> {
                 }
                 self.app.set_mounts(self.mounts());
             }
+            Effect::MountDrive { place, mount } => return self.mount_drive(place, mount, now),
             Effect::EnterRecovery => self.enter_recovery()?,
             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
             Effect::Adb(on) => self.adb(on, now)?,
+            Effect::FastCharging(on) => {
+                if let Some(charging) = &self.charging
+                    && let Err(e) = charging.set(on)
+                {
+                    self.app.report(&format!("{e:#}"), now);
+                }
+            }
         }
         Ok(Vec::new())
     }
@@ -3385,6 +3515,9 @@ impl Pages<'_> {
     /// cross, and file transfer lets internal storage go first.
     fn filesystem(&mut self, name: &str, action: FsAction, now: u64) -> Result<()> {
         ensure!(self.eraser.is_none() && self.part_worker.is_none(), "work on partitions is under way already");
+        if let Some(place) = [Place::UsbDrive, Place::SdCard].into_iter().find(|&p| drive_name(p) == name) {
+            return self.drive_filesystem(place, action, now);
+        }
         if name == DATA_PARTITION && self.decryptor.is_some() {
             self.app.report(self.app.state.lang.pick(DATA_OPENING), now);
             return Ok(());
@@ -3403,6 +3536,37 @@ impl Pages<'_> {
             FsAction::Remake(filesystem) => (PartKind::Remake(filesystem.clone()), partwork::Task::Remake(part, filesystem)),
         };
         skyward_sys::kmsg(&format!("{kind:?} the filesystem of {name}, as the filesystem page asked"))?;
+        self.app.part_work_started(kind, false);
+        self.part_worker = Some(partwork::Worker::start(task)?);
+        Ok(())
+    }
+
+    /// Repair the filesystem of the drive of `place`, or make it afresh,
+    /// with it unmounted; it is shown again once the work is done. A backup
+    /// or restore may be using it, and waits.
+    fn drive_filesystem(&mut self, place: Place, action: FsAction, now: u64) -> Result<()> {
+        if self.backuper.is_some() {
+            self.app.report("A backup or restore may be using it; try again once that ends", now);
+            return Ok(());
+        }
+        let plugged = match place {
+            Place::SdCard => &mut self.card,
+            _ => &mut self.plugged,
+        };
+        let Some(p) = plugged else {
+            self.app.report("The drive was taken out", now);
+            return Ok(());
+        };
+        let (at, what) = drive_place(place);
+        let part = partwork::Part::Removable { device: p.drive.device(), at: at.into(), name: drive_name(place).into() };
+        let (kind, task) = match action {
+            FsAction::Repair => (PartKind::Repair, partwork::Task::Repair(part)),
+            FsAction::Remake(filesystem) => (PartKind::Remake(filesystem.clone()), partwork::Task::Remake(part, filesystem)),
+        };
+        skyward_sys::kmsg(&format!("{kind:?} the filesystem of the {what} {}, as the filesystem page asked", p.drive.disk))?;
+        p.told = UsbDrive::Unmounted;
+        self.drive_work = Some(place);
+        self.drive_back.push((place, Some(UsbDrive::Unmounted)));
         self.app.part_work_started(kind, false);
         self.part_worker = Some(partwork::Worker::start(task)?);
         Ok(())

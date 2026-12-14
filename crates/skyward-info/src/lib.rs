@@ -148,6 +148,11 @@ pub struct Battery {
     pub full: Option<u64>,
     /// Voltage in µV.
     pub voltage: Option<u64>,
+    /// The current into the battery, in µA, as the kernel signs it: some
+    /// count charging as positive, Qualcomm's as negative.
+    pub current: Option<i64>,
+    /// The voltage the charger gives, in µV, while one is plugged in.
+    pub input_voltage: Option<u64>,
     /// A charger charging it quickly, as Xiaomi's Qualcomm phones tell
     /// beside their power supplies.
     pub quick: bool,
@@ -584,13 +589,19 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
     dirs.sort();
     let mut first = None;
     let mut plugged = false;
+    let mut input_voltage = None;
     for dir in dirs {
         match read_opt(dir.join("type"))?.as_deref() {
             Some("Battery") => {
                 first.get_or_insert(dir);
             }
-            Some(_) => plugged |= online(&dir)?,
-            None => {}
+            Some(_) if online(&dir)? => {
+                plugged = true;
+                if input_voltage.is_none() {
+                    input_voltage = parse_opt(dir.join("voltage_now"), "voltage_now")?;
+                }
+            }
+            _ => {}
         }
     }
     let Some(dir) = first else { return Ok(None) };
@@ -611,6 +622,8 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?.map(micro_amp_hours),
         full: parse_opt(dir.join("charge_full"), "charge_full")?,
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
+        current: parse_opt(dir.join("current_now"), "current_now")?,
+        input_voltage,
         // How quickly the charger charges: 0 normally, then fast, flash,
         // turbo and super, which the stock SystemUI all counts quick.
         quick: parse_opt::<u8>(root.with_file_name("qcom-battery").join("quick_charge_type"), "quick_charge_type")?.is_some_and(|k| (1..=4).contains(&k)),

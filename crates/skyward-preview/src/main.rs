@@ -111,8 +111,9 @@ fn phone_filesystems(open: bool) -> Vec<FsRow> {
             filesystem: open.then(|| "f2fs".into()),
             size: 237_498_597_376,
             others: Vec::new(),
+            place: None,
         },
-        FsRow { name: "metadata".into(), mount_point: "/metadata".into(), filesystem: Some("f2fs".into()), size: 64 << 20, others: Vec::new() },
+        FsRow { name: "metadata".into(), mount_point: "/metadata".into(), filesystem: Some("f2fs".into()), size: 64 << 20, others: Vec::new(), place: None },
     ]
 }
 
@@ -962,6 +963,7 @@ fn main() -> Result<()> {
                 filesystem: Some("ext4".into()),
                 size: 512 << 20,
                 others: vec!["f2fs".into()],
+                place: None,
             });
             app.set_filesystems(Ok(rows));
             app.state.cache_partition = true;
@@ -2512,6 +2514,8 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
             design: Some(6_800_000),
             full: Some(6_543_000),
             voltage: Some(4_442_000),
+            current: Some(-1_850_000),
+            input_voltage: Some(8_950_000),
             // The recovery has no fast charging handshake with the charger.
             quick: false,
             plugged: true,

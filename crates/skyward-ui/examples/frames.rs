@@ -362,6 +362,8 @@ fn info() -> DeviceInfo {
             design: None,
             full: None,
             voltage: None,
+            current: None,
+            input_voltage: None,
             quick: false,
             plugged: true,
         }),

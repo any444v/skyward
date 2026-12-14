@@ -59,12 +59,16 @@ pub struct Settings {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The battery charges as fast as the charger gives.
+    pub fast_charging: bool,
     /// The WLAN's switch is on, and the WLAN comes on again with the
     /// recovery.
     pub wlan: bool,
     pub install: Install,
     pub backup: Backup,
     pub logs: Logs,
+    /// Where screenshots go: storage, usb_drive or sd_card.
+    pub screenshots: String,
 }
 
 /// The install page's options.
@@ -101,6 +105,20 @@ pub struct Logs {
     pub skipped: Vec<String>,
     /// Where they go: temporary, or storage.
     pub to: String,
+}
+
+/// How a place is kept.
+fn place_key(place: Place) -> &'static str {
+    match place {
+        Place::Storage => STORAGE,
+        Place::UsbDrive => USB_DRIVE,
+        Place::SdCard => SD_CARD,
+    }
+}
+
+/// The place kept as `key`; none for one this version does not know.
+fn keyed_place(key: &str) -> Option<Place> {
+    [Place::Storage, Place::UsbDrive, Place::SdCard].into_iter().find(|&p| place_key(p) == key)
 }
 
 impl Default for Settings {
@@ -144,20 +162,17 @@ impl Settings {
             vibration: state.vibration,
             file_transfer: state.file_transfer,
             adb: state.adb,
+            fast_charging: state.fast_charging,
             wlan: state.wlan_on,
             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
-                to: match state.backup_to {
-                    Place::Storage => STORAGE,
-                    Place::UsbDrive => USB_DRIVE,
-                    Place::SdCard => SD_CARD,
-                }
-                .to_string(),
+                to: place_key(state.backup_to).to_string(),
                 compress: state.compress,
                 verify: state.verify,
             },
             logs: Logs { skipped: names(&state.logs.map(|on| !on), &LOGS), to: LOG_PLACES[state.logs_to].to_string() },
+            screenshots: place_key(state.screenshots_to).to_string(),
         }
     }
 
@@ -209,15 +224,16 @@ impl Settings {
         }
         state.file_transfer = self.file_transfer;
         state.adb = self.adb;
+        state.fast_charging = self.fast_charging;
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
         state.backup = picked(&self.backup.parts, &PARTS);
-        match self.backup.to.as_str() {
-            STORAGE => state.backup_to = Place::Storage,
-            USB_DRIVE => state.backup_to = Place::UsbDrive,
-            SD_CARD => state.backup_to = Place::SdCard,
-            _ => {}
+        if let Some(place) = keyed_place(&self.backup.to) {
+            state.backup_to = place;
+        }
+        if let Some(place) = keyed_place(&self.screenshots) {
+            state.screenshots_to = place;
         }
         state.compress = self.backup.compress;
         state.verify = self.backup.verify;
@@ -356,6 +372,7 @@ mod tests {
             vibration: 0.4,
             file_transfer: false,
             adb: false,
+            fast_charging: true,
             wlan_on: true,
             check_signature: true,
             keep_recovery: false,

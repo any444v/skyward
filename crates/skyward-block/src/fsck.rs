@@ -9,6 +9,20 @@ use std::path::Path;
 /// The programs that check each filesystem: the recovery's own, or the
 /// installed system's where the recovery carries none.
 const FSCK_F2FS: &str = "fsck.f2fs";
+const FSCK_VFAT: &str = "fsck_msdos";
+const FSCK_EXFAT: &str = "fsck.exfat";
+
+/// What repairs FAT, as Android's vold runs it on an SD card: fix what is
+/// found without asking, and look at the whole even where it was marked
+/// clean.
+const REPAIR_VFAT: [&str; 2] = ["-p", "-f"];
+
+/// What repairs exFAT: every fix made without asking.
+const REPAIR_EXFAT: [&str; 1] = ["-y"];
+
+/// What fsck_msdos ends with once it changed the filesystem, which vold
+/// takes as fixed.
+const VFAT_MODIFIED: i32 = 4;
 pub const E2FSCK: &str = "e2fsck";
 
 /// What fs_mgr passes to check f2fs before it mounts it: fix what the
@@ -74,6 +88,16 @@ pub fn repair(device: &Path, filesystem: &str) -> Result<(Fixed, Ran)> {
     let ran = match filesystem {
         "f2fs" => tools::find(FSCK_F2FS)?.run(&arguments(&REPAIR_F2FS, device)?)?,
         "ext4" | "ext3" | "ext2" => tools::find(E2FSCK)?.run(&arguments(&REPAIR_EXT, device)?)?,
+        "vfat" => {
+            let ran = tools::find(FSCK_VFAT)?.run(&arguments(&REPAIR_VFAT, device)?)?;
+            let left = match ran.status {
+                CLEAN => Fixed::Clean,
+                VFAT_MODIFIED => Fixed::Fixed,
+                _ => Fixed::Failed,
+            };
+            return Ok((left, ran));
+        }
+        "exfat" => tools::find(FSCK_EXFAT)?.run(&arguments(&REPAIR_EXFAT, device)?)?,
         other => bail!("{} holds {other}, which the recovery does not repair", device.display()),
     };
     Ok((left_by(ran.status), ran))

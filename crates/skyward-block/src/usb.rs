@@ -6,7 +6,7 @@ use crate::mount;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// Where the kernel lists its disks, each a link to the device it is.
 const SYS_BLOCK: &str = "/sys/block";
@@ -43,13 +43,21 @@ impl Drive {
     /// What to show of the drive, in the order it is tried: its partitions,
     /// the largest first, or the whole disk for a drive formatted without
     /// a partition table.
-    fn candidates(&self) -> Vec<&str> {
+    pub fn candidates(&self) -> Vec<&str> {
         if self.parts.is_empty() {
             return vec![&self.disk];
         }
         let mut parts: Vec<&(String, u64)> = self.parts.iter().collect();
         parts.sort_by_key(|&(_, size)| std::cmp::Reverse(*size));
         parts.into_iter().map(|(name, _)| name.as_str()).collect()
+    }
+}
+
+impl Drive {
+    /// The device of what is shown of the drive, or would be: its largest
+    /// partition, or the whole disk where it has none.
+    pub fn device(&self) -> PathBuf {
+        Path::new(DEV_BLOCK).join(self.candidates()[0])
     }
 }
 

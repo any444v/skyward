@@ -50,6 +50,26 @@ mod tests {
     use crate::app::testing::*;
 
     #[test]
+    fn a_drive_that_is_in_is_mounted_and_unmounted_on_the_mount_page() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.sd_slot = true;
+        tap(&mut app, &f, &i, Action::Open(Screen::Mount));
+        let toggles = |app: &mut App| -> Vec<Action> {
+            app.frame(&f, &i).hits.iter().map(|h| h.action).filter(|a| matches!(a, Action::DriveToggle(_))).collect()
+        };
+        assert!(toggles(&mut app).is_empty(), "nothing in, nothing to switch");
+        app.set_sd_card(Some(UsbDrive::Shown));
+        assert_eq!(toggles(&mut app), [Action::DriveToggle(Place::SdCard)]);
+        assert_eq!(tap(&mut app, &f, &i, Action::DriveToggle(Place::SdCard)), vec![Effect::MountDrive { place: Place::SdCard, mount: false }]);
+        app.set_sd_card(Some(UsbDrive::Unmounted));
+        assert!(!app.state.place_open(Place::SdCard), "an unmounted card is not read");
+        assert_eq!(tap(&mut app, &f, &i, Action::DriveToggle(Place::SdCard)), vec![Effect::MountDrive { place: Place::SdCard, mount: true }]);
+        app.set_usb_drive(Some(UsbDrive::Unreadable("sda holds no filesystem the kernel reads".into())));
+        assert_eq!(toggles(&mut app), [Action::DriveToggle(Place::UsbDrive), Action::DriveToggle(Place::SdCard)], "a drive that could not be shown is tried again");
+    }
+
+    #[test]
     fn home_opens_the_mount_page() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Home, W, H, PPD);

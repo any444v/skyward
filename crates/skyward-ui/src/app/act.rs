@@ -82,6 +82,7 @@ impl App {
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
+                    Switch::FastCharging => &mut self.state.fast_charging,
                     Switch::Wlan | Switch::SystemTimeZone => unreachable!("the switch is turned above"),
                 };
                 *on = !*on;
@@ -90,6 +91,7 @@ impl App {
                 match switch {
                     Switch::FileTransfer => return vec![Effect::FileTransfer(now_on)],
                     Switch::Adb => return vec![Effect::Adb(now_on)],
+                    Switch::FastCharging => return vec![Effect::FastCharging(now_on)],
                     _ => {}
                 }
             }
@@ -100,6 +102,14 @@ impl App {
                 let row = &self.state.mounts.as_ref().expect("a partition toggled is one the page lists")[i];
                 let base = row.base.clone();
                 return vec![if row.mounted { Effect::Unmount(base) } else { Effect::Mount(base) }];
+            }
+            Action::DriveToggle(place) => {
+                let mount = match self.state.drive(place) {
+                    Some(UsbDrive::Shown) => false,
+                    Some(UsbDrive::Unmounted | UsbDrive::Unreadable(_)) => true,
+                    None => return Vec::new(),
+                };
+                return vec![Effect::MountDrive { place, mount }];
             }
             Action::RebootTarget(i) => {
                 self.state.reboot = i;
@@ -181,6 +191,16 @@ impl App {
             Action::OpenFolderMenu => {
                 self.state.folder_menu = true;
                 self.refresh();
+            }
+            Action::ScreenshotsTo(place) => {
+                self.state.screenshots_to = place;
+                self.refresh();
+            }
+            Action::GoTo(place) => {
+                self.close_menu();
+                let scroll = self.top().1;
+                self.state.files.leave(scroll);
+                return vec![Effect::ReadDir(place_top(place).into())];
             }
             Action::TickEntries => {
                 self.close_menu();
@@ -889,6 +909,7 @@ impl App {
                     Some(match (s.backup_to, s.drive(s.backup_to)) {
                         (Place::Storage, _) if s.data == Data::Erased => DATA_ERASED,
                         (Place::Storage, _) => DECRYPT_FIRST,
+                        (_, Some(UsbDrive::Unmounted)) => texts::mount::DRIVE_FIRST,
                         (Place::UsbDrive, Some(UsbDrive::Unreadable(_))) => USB_DRIVE_UNREADABLE,
                         (Place::UsbDrive, _) => USB_DRIVE_WANTED,
                         (Place::SdCard, Some(UsbDrive::Unreadable(_))) => SD_CARD_UNREADABLE,

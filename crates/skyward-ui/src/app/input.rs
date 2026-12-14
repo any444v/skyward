@@ -551,7 +551,9 @@ impl App {
         if self.state.vibrate {
             fx.push(Effect::Haptic);
         }
-        fx.push(Effect::Screenshot { storage: self.state.place_open(Place::Storage) });
+        let to = self.state.screenshots_to;
+        let drive = (to != Place::Storage && self.state.place_open(to)).then_some(to);
+        fx.push(Effect::Screenshot { storage: self.state.place_open(Place::Storage), drive });
         fx
     }
 

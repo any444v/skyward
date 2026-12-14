@@ -136,6 +136,11 @@ pub fn volts(uv: u64) -> String {
     format!("{:.2}V", uv as f64 / 1e6)
 }
 
+/// A current in µA, whichever way it flows, in amperes.
+pub fn amps(ua: i64) -> String {
+    format!("{:.2}A", ua.unsigned_abs() as f64 / 1e6)
+}
+
 /// The kernel's battery health in the language; a state it does not list
 /// shows as reported.
 pub fn health(l: Lang, h: &str) -> String {
@@ -1269,6 +1274,8 @@ mod tests {
             design: Some(5_500_000),
             full: Some(5_095_000),
             voltage: Some(4_482_000),
+            current: None,
+            input_voltage: None,
             quick: false,
             plugged: true,
         };

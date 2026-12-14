@@ -761,6 +761,8 @@ impl App {
         let text = match saved {
             Ok(Shot::Album) => l.pick(fmt::SCREENSHOT_SAVED).to_string(),
             Ok(Shot::Held) => l.pick(fmt::SCREENSHOT_HELD).to_string(),
+            Ok(Shot::Drive(Place::SdCard)) => l.pick(texts::screenshot::SAVED_TO_SD_CARD).to_string(),
+            Ok(Shot::Drive(_)) => l.pick(texts::screenshot::SAVED_TO_USB_DRIVE).to_string(),
             Err(why) => fmt::screenshot_failed(l, &why),
         };
         self.say(&text, now);

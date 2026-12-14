@@ -20,6 +20,9 @@ pub struct FsRow {
     /// The filesystems the phone's own table lists for it, besides the one
     /// it holds, that the recovery can make.
     pub others: Vec<String>,
+    /// The USB drive or the SD card it is, where it is one of those rather
+    /// than a partition of the phone's.
+    pub place: Option<Place>,
 }
 
 /// What the filesystem page does to the partition it shows.
@@ -193,6 +196,7 @@ mod tests {
             filesystem: filesystem.map(str::to_string),
             size: 64 << 20,
             others: others.iter().map(|o| o.to_string()).collect(),
+            place: None,
         };
         vec![row("data", None, &[]), row("metadata", Some("f2fs"), &[]), row("cache", Some("ext4"), &["f2fs"])]
     }
@@ -224,6 +228,28 @@ mod tests {
         assert_eq!(app.screen(), Screen::Filesystem);
         assert_eq!(app.state.part_work, None);
         assert_eq!(app.state.fs_action, FsAction::Repair, "what to do to it is chosen afresh");
+    }
+
+    #[test]
+    fn a_drive_that_is_in_is_listed_and_made_afresh_and_its_coming_and_going_reads_them_again() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Advanced, W, H, PPD);
+        tap(&mut app, &f, &i, Action::Open(Screen::Filesystems));
+        let mut rows = fs_rows();
+        rows.push(FsRow {
+            name: "sd_card".into(),
+            mount_point: "/mnt/sd".into(),
+            filesystem: Some("exfat".into()),
+            size: 64 << 30,
+            others: vec!["vfat".into()],
+            place: Some(Place::SdCard),
+        });
+        app.set_filesystems(Ok(rows));
+        assert_eq!(app.set_drive(Place::UsbDrive, Some(UsbDrive::Shown)), vec![Effect::ReadFilesystems], "a drive put in is listed");
+        tap(&mut app, &f, &i, Action::OpenFilesystem(3));
+        tap(&mut app, &f, &i, Action::ChooseFs(FsChoice::Remake(0)));
+        let remake = Effect::Filesystem { name: "sd_card".into(), action: FsAction::Remake("vfat".into()) };
+        assert_eq!(swipe(&mut app, &f, &i, Confirm::Filesystem), vec![remake]);
     }
 
     #[test]

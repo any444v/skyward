@@ -183,7 +183,7 @@ mod tests {
         app.frame(&f, &i);
         app.state.vibrate = true;
         assert!(app.key(Key::Power, 0).is_empty());
-        let shot = vec![Effect::Haptic, Effect::Screenshot { storage: false }];
+        let shot = vec![Effect::Haptic, Effect::Screenshot { storage: false, drive: None }];
         assert_eq!(app.key(Key::VolumeDown, CHORD_MS - 1), shot, "volume down follows in time");
         assert_eq!(app.chord, None, "nothing is left waiting");
         assert!(app.tick(1000).is_empty());
@@ -203,7 +203,18 @@ mod tests {
         app.state.vibrate = false;
         app.data_waiting(None);
         app.key(Key::Power, 3000);
-        assert_eq!(app.key(Key::VolumeDown, 3010), vec![Effect::Screenshot { storage: true }]);
+        assert_eq!(app.key(Key::VolumeDown, 3010), vec![Effect::Screenshot { storage: true, drive: None }]);
+        app.key_up(Key::VolumeDown, 3050);
+        app.key_up(Key::Power, 3100);
+        // Onto the SD card chosen in the settings, while it is shown.
+        app.state.screenshots_to = Place::SdCard;
+        app.key(Key::Power, 4000);
+        assert_eq!(app.key(Key::VolumeDown, 4010), vec![Effect::Screenshot { storage: true, drive: None }], "no card shown, internal storage");
+        app.key_up(Key::VolumeDown, 4050);
+        app.key_up(Key::Power, 4100);
+        app.set_sd_card(Some(UsbDrive::Shown));
+        app.key(Key::Power, 5000);
+        assert_eq!(app.key(Key::VolumeDown, 5010), vec![Effect::Screenshot { storage: true, drive: Some(Place::SdCard) }]);
     }
 
     #[test]

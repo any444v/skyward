@@ -95,6 +95,13 @@ path = "/vendor/bin/cnss-daemon"
 libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
 args = ["-n", "-l"]
 
+# Fast charging: the charger driver (smb2) finds a Quick Charge charger
+# itself, and hvdcp_opti, which the vendor's own charging mode starts, asks
+# it for the higher voltage step by step, as Quick Charge 3 does.
+[[service]]
+path = "/vendor/bin/hvdcp_opti"
+libraries = ["/system/lib64", "/vendor/lib64", "/mnt/system/system/lib64"]
+
 # WLAN: the WCN3990, driven by qcacld built into the kernel over icnss; its
 # firmware runs on the modem. Writing ON to /dev/wlan loads the driver, as
 # the phone's Wi-Fi HAL does, once the modem has the WLAN's firmware ready,

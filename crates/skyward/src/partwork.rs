@@ -50,6 +50,10 @@ pub enum Part {
     Data,
     /// A partition of the phone's table, by its entry.
     Entry(Entry),
+    /// A USB drive or an SD card: the device of what is shown of it, where
+    /// it is shown, and its name as the pages list it. It is left
+    /// unmounted, to be shown again once the work is done.
+    Removable { device: PathBuf, at: PathBuf, name: String },
 }
 
 /// How one partition ended.
@@ -285,6 +289,7 @@ fn remake(part: Part, filesystem: &str, tell: &mut dyn FnMut(Event)) -> Result<(
         Part::Entry(entry) if entry.mount_point == "/cache" => crate::wipe::remake_cache(entry, filesystem),
         Part::Entry(entry) => crate::wipe::remake(entry, filesystem),
         Part::Data => Err(anyhow::anyhow!("the data partition is made afresh as another filesystem by a factory reset")),
+        Part::Removable { .. } => reach(&part, |device| erase::make_removable(device, filesystem)),
     };
     let item = match made {
         Ok(()) => Item::Made,
@@ -299,6 +304,7 @@ fn name(part: &Part) -> String {
     match part {
         Part::Data => "data".into(),
         Part::Entry(entry) => entry.mount_point.trim_start_matches('/').to_string(),
+        Part::Removable { name, .. } => name.clone(),
     }
 }
 
@@ -325,6 +331,12 @@ fn reach<T>(part: &Part, work: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
                 mount::mount_ro(&device, at)?;
             }
             done
+        }
+        Part::Removable { device, at, .. } => {
+            if mount::is_mount_point(at)? {
+                mount::umount_detach(at)?;
+            }
+            work(device)
         }
     }
 }

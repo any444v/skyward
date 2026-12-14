@@ -39,6 +39,8 @@ pub enum Switch {
     KeepBackups,
     /// Leave the second system when a factory reset keeps files.
     KeepSystems,
+    /// Charge the battery as fast as the charger gives.
+    FastCharging,
 }
 
 /// A log the logs page exports.
@@ -627,11 +629,25 @@ mod tests {
         app.state.check_signature = true;
         app.state.backup_to = Place::UsbDrive;
         app.state.logs_to = 1;
+        tap(&mut app, &f, &i, Action::ScreenshotsTo(Place::UsbDrive));
         let kept = app.settings();
         let mut next = App::new(Screen::Home, W, H, PPD);
         next.take_settings(Some(&kept), None);
         assert!(!next.state.vibrate && next.state.check_signature);
-        assert_eq!((next.state.backup_to, next.state.logs_to), (Place::UsbDrive, 1));
+        assert_eq!((next.state.backup_to, next.state.logs_to, next.state.screenshots_to), (Place::UsbDrive, 1, Place::UsbDrive));
+    }
+
+    #[test]
+    fn fast_charging_is_offered_where_the_battery_can_be_held_down_and_kept() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.charge_limit = true;
+        tap(&mut app, &f, &i, Action::Open(Screen::Settings));
+        assert!(!app.state.fast_charging, "off to begin with");
+        assert_eq!(tap(&mut app, &f, &i, Action::Toggle(Switch::FastCharging)), [Effect::FastCharging(true)]);
+        let mut next = App::new(Screen::Home, W, H, PPD);
+        next.take_settings(Some(&app.settings()), None);
+        assert!(next.state.fast_charging);
     }
 
     #[test]

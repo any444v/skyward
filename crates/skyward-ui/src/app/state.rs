@@ -54,6 +54,11 @@ pub struct State {
     pub file_transfer: bool,
     /// A computer connected over USB gets a root shell over adb.
     pub adb: bool,
+    /// The battery charges as fast as the charger gives.
+    pub fast_charging: bool,
+    /// The phone's battery lets the recovery hold its charge current down,
+    /// which the settings offer as fast charging's switch.
+    pub charge_limit: bool,
     pub reboot: usize,
     /// What the wipe page has chosen, by place in [`WIPES`].
     pub wipe: [bool; WIPES.len()],
@@ -109,6 +114,9 @@ pub struct State {
     pub backup: [bool; 5],
     /// Where a backup goes.
     pub backup_to: Place,
+    /// Where screenshots go, chosen in the settings: a USB drive or an SD
+    /// card while it is shown, and otherwise internal storage.
+    pub screenshots_to: Place,
     pub compress: bool,
     pub verify: bool,
     /// What the backup made next is called, and what is noted of it; none
@@ -289,6 +297,8 @@ impl Default for State {
             vibration: SLIDER_START,
             file_transfer: true,
             adb: true,
+            fast_charging: false,
+            charge_limit: false,
             reboot: 0,
             wipe: [false; WIPES.len()],
             keep_backups: true,
@@ -314,6 +324,7 @@ impl Default for State {
             mount_failure: None,
             backup: [true, true, false, false, true],
             backup_to: Place::Storage,
+            screenshots_to: Place::Storage,
             compress: false,
             verify: true,
             backup_name: None,
@@ -548,7 +559,9 @@ impl State {
     pub fn folder_menu_items(&self) -> Vec<Action> {
         let listed = self.files.entries.as_ref().is_ok_and(|entries| !entries.is_empty());
         let tick = (listed && self.clip.is_none()).then_some(Action::TickEntries);
-        tick.into_iter().chain([Action::NewFolder, Action::NewFile]).collect()
+        // The places that can be read, to go to the top of each.
+        let places = [Place::Storage, Place::UsbDrive, Place::SdCard].into_iter().filter(|&p| self.place_open(p)).map(Action::GoTo);
+        tick.into_iter().chain([Action::NewFolder, Action::NewFile]).chain(places).collect()
     }
 
     /// What the list open under the editor's round button offers, from

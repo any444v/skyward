@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 // linux/input-event-codes.h
 const EV_FF: u16 = 0x15;
 const FF_PERIODIC: u16 = 0x51;
+const FF_CONSTANT: u16 = 0x52;
 const FF_CUSTOM: u16 = 0x5d;
 
 /// The ticks play at this share of the drive the driver gives samples at in
@@ -47,6 +48,8 @@ enum Click {
     /// A waveform the driver keeps, by its number. The driver says how long
     /// it plays as it loads it.
     Kept(i16),
+    /// A constant drive of the motor this long, which the driver ends.
+    Held(Duration),
     /// Samples made at the motor's resonant frequency, which the driver
     /// plays as they are, at `rate` a second.
     Samples { data: Vec<i8>, rate: u32 },
@@ -58,18 +61,27 @@ impl Haptics {
     /// only as it is played.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
         let (path, dev) = motor()?;
-        let hz = resonance(&cfg.resonance)?;
-        let click = match cfg.click {
-            Some(id) => {
-                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
-                Click::Kept(id)
-            }
-            None => {
-                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
-                Click::Samples { data: made(hz), rate: RATE }
-            }
+        // The motor's frequency is read only where something is made for it.
+        let hz = match (cfg.click.or(cfg.click_ms.map(|_| 0)), cfg.tick_ms) {
+            (Some(_), Some(_)) => None,
+            _ => Some(resonance(cfg.resonance.as_deref().context("[haptics] names no resonance to make the click or the ticks at")?)?),
         };
-        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
+        let made_at = |what: &str| hz.with_context(|| format!("no resonance to make the {what} at"));
+        let click = match (cfg.click_ms, cfg.click) {
+            (Some(ms), _) => Click::Held(Duration::from_millis(ms.into())),
+            (None, Some(id)) => Click::Kept(id),
+            (None, None) => Click::Samples { data: made(made_at("click")?), rate: RATE },
+        };
+        let ticks = match cfg.tick_ms {
+            Some(ms) => Click::Held(Duration::from_millis(ms.into())),
+            None => Click::Samples { data: ticks(made_at("ticks")?), rate: TICKS_RATE },
+        };
+        let said = |c: &Click| match c {
+            Click::Kept(id) => format!("waveform {id}"),
+            Click::Held(length) => format!("a constant drive of {} ms", length.as_millis()),
+            Click::Samples { .. } => format!("what is made for a motor swinging at {} Hz", hz.unwrap_or_default()),
+        };
+        eprintln!("haptics {}: clicks with {}, ticks with {}", path.display(), said(&click), said(&ticks));
         Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
     }
 
@@ -82,7 +94,7 @@ impl Haptics {
     /// The ticks of the screen going off, as strong as the phone's own
     /// system plays them whatever the slider says. Gives how long they play.
     pub fn ticks(&mut self) -> Result<Duration> {
-        self.start(true, TICKS_STRENGTH)
+        self.start(true, ticks_strength(&self.ticks))
     }
 
     /// Play the ticks, or else the click, at `share` of its full strength,
@@ -124,7 +136,7 @@ impl Haptics {
 pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
     let mut haptics = Haptics::open(cfg)?;
     let (what, strength, length) = if ticks {
-        ("ticks", TICKS_STRENGTH, haptics.ticks()?)
+        ("ticks", ticks_strength(&haptics.ticks), haptics.ticks()?)
     } else {
         ("click", share(&cfg.strength, position), haptics.click(position)?)
     };
@@ -133,6 +145,16 @@ pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Resul
     std::thread::sleep(length);
     println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
     Ok(())
+}
+
+/// How strongly the ticks play: those made, as the 17 Ultra's own system
+/// plays them; a waveform the driver keeps, at the drive it keeps it with,
+/// as the phone's own system plays it; a constant drive, at the full one.
+fn ticks_strength(ticks: &Click) -> f32 {
+    match ticks {
+        Click::Kept(_) | Click::Held(_) => 1.0,
+        Click::Samples { .. } => TICKS_STRENGTH,
+    }
 }
 
 /// The first input device under /dev/input that takes periodic
@@ -185,6 +207,9 @@ struct Samples {
 /// themselves and the magnitude is the full one.
 fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<Loaded> {
     let share = share.clamp(0.0, 1.0);
+    if let Click::Held(length) = click {
+        return held(dev, *length, share);
+    }
     // Kept until the driver has copied what the effect points to.
     let lighter = match click {
         Click::Samples { data, .. } if scale_samples => Some(scaled(data, share)),
@@ -202,6 +227,7 @@ fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<
             kept[0] = *id;
             (std::mem::size_of_val(&kept), kept.as_mut_ptr())
         }
+        Click::Held(_) => unreachable!("a constant drive is loaded on its own"),
         Click::Samples { data, rate } => {
             samples.length = u32::try_from(data.len())?;
             samples.rate = *rate;
@@ -230,13 +256,9 @@ fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<
     // The union holds the periodic effect; it is exactly as large.
     const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
     effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
-    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
-    let size = std::mem::size_of::<libc::ff_effect>() as u32;
-    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    upload_effect(dev, &mut effect)?;
     let length = match click {
+        Click::Held(_) => unreachable!("a constant drive is loaded on its own"),
         Click::Kept(id) => {
             let [_, seconds, millis] = kept;
             let length = Duration::from_secs(u64::try_from(seconds)?) + Duration::from_millis(u64::try_from(millis)?);
@@ -247,6 +269,40 @@ fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<
         Click::Samples { data, rate } => Duration::from_secs_f64(data.len() as f64 / f64::from(*rate)),
     };
     Ok(Loaded { slot: effect.id, length })
+}
+
+/// Load a constant drive of the motor at `share` of its full level, for
+/// `length`, in a slot of its own; the driver stops it once it has played.
+fn held(dev: &File, length: Duration, share: f32) -> Result<Loaded> {
+    let constant = libc::ff_constant_effect {
+        level: (share * f32::from(i16::MAX)).round() as i16,
+        envelope: libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 },
+    };
+    let mut u = [0u64; 4];
+    // The union's first bytes hold the constant effect.
+    const _: () = assert!(std::mem::size_of::<libc::ff_constant_effect>() <= std::mem::size_of::<[u64; 4]>());
+    unsafe { std::ptr::write_unaligned(u.as_mut_ptr().cast::<libc::ff_constant_effect>(), constant) };
+    let mut effect = libc::ff_effect {
+        type_: FF_CONSTANT,
+        id: -1,
+        direction: 0,
+        trigger: libc::ff_trigger { button: 0, interval: 0 },
+        replay: libc::ff_replay { length: u16::try_from(length.as_millis())?, delay: 0 },
+        u,
+    };
+    upload_effect(dev, &mut effect)?;
+    Ok(Loaded { slot: effect.id, length })
+}
+
+/// Hand `effect` to the driver, which gives it a slot.
+fn upload_effect(dev: &File, effect: &mut libc::ff_effect) -> Result<()> {
+    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
+    let size = std::mem::size_of::<libc::ff_effect>() as u32;
+    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
+    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, effect as *mut libc::ff_effect) } < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
 }
 
 /// Start the loaded effect in slot `id`.
